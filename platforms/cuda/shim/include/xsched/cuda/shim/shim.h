@@ -32,6 +32,7 @@ CUresult XLaunchKernelEx(const CUlaunchConfig *config, CUfunction f, void **para
 CUresult XLaunchHostFunc(CUstream stream, CUhostFn fn, void *data);
 
 ////////////////////////////// memory related //////////////////////////////
+CUresult XMemAlloc_v2(CUdeviceptr *dptr, size_t bytesize);
 CUresult XMemAllocManaged(CUdeviceptr *dptr, size_t bytesize, unsigned int flags);
 CUresult XMemFree_v2(CUdeviceptr dptr);
 CUresult XMemFree(CUdeviceptr_v1 dptr);

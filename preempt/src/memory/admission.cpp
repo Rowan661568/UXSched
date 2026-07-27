@@ -358,6 +358,16 @@ void MemoryAdmissionManager::BeforeQueueResume(XpuMemoryBackend *backend, uintpt
     size_t total = 0;
     if (!backend->QueryMemory(context, device, free, total) || total == 0) return;
 
+    // A low-priority queue may be resumed briefly by the compute scheduler
+    // while a high-priority workload still keeps the device above the high
+    // watermark. Re-prefetching its evicted working set here immediately
+    // recreates the very pressure that Suspend just relieved. Let UVM fault
+    // individual pages on demand instead; high-priority queues retain the
+    // proactive prefetch path below.
+    if (state.priority <= PRIORITY_DEFAULT && total - free > HighWatermark(total)) {
+        return;
+    }
+
     size_t budget = QueueBudget(backend, context, device, queue, total);
     size_t resident = QueueResidentBytes(backend, context, device, queue);
     if (resident >= budget) return;

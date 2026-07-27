@@ -53,7 +53,7 @@ def parse_args() -> argparse.Namespace:
         description="Measure foreground ResNet50 latency CDF with native vs XSched scheduling."
     )
     p.add_argument("--worker", choices=["foreground", "background"], help=argparse.SUPPRESS)
-    p.add_argument("--scenario", choices=["alone", "native", "xsched", "xsched_lv2", "all"],
+    p.add_argument("--scenario", choices=["alone", "native", "xsched", "xsched_managed", "xsched_schedum", "xsched_lv2", "all"],
                    default="all")
     p.add_argument("--requests", type=int, default=200,
                    help="Number of foreground measured batches.")
@@ -61,6 +61,8 @@ def parse_args() -> argparse.Namespace:
                    help="Foreground warmup batches before recording latency.")
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--train-batch-size", type=int, default=16)
+    p.add_argument("--background-workers", type=int, default=1,
+                   help="Number of concurrent background training processes (non-alone scenarios).")
     p.add_argument("--image-size", type=int, default=224)
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--hp-delay", type=float, default=10.0,
@@ -115,6 +117,20 @@ def child_env(args: argparse.Namespace, scenario: str, priority: int) -> dict[st
     env["XSCHED_AUTO_XQUEUE_LEVEL"] = str(level)
     env["XSCHED_AUTO_XQUEUE_THRESHOLD"] = str(args.threshold)
     env["XSCHED_AUTO_XQUEUE_BATCH_SIZE"] = str(args.batch_commands)
+    # Keep the latency-critical foreground on PyTorch's ordinary device
+    # allocation path.  Convert only preemptible, low-priority PyTorch
+    # allocations so SchedUM can reclaim their residency under pressure.
+    if scenario in ("xsched_managed", "xsched_schedum") and priority <= 0:
+        env["XSCHED_CUDA_DEVICE_ALLOC_MANAGED"] = "1"
+        env["XSCHED_CUDA_DEVICE_ALLOC_MANAGED_MIN_MB"] = "256"
+    else:
+        env.pop("XSCHED_CUDA_DEVICE_ALLOC_MANAGED", None)
+        env.pop("XSCHED_CUDA_DEVICE_ALLOC_MANAGED_MIN_MB", None)
+    if scenario == "xsched_schedum":
+        env["XSCHED_CUDA_MEM_OVERSUB"] = "1"
+    else:
+        env.pop("XSCHED_CUDA_MEM_OVERSUB", None)
+        env.pop("XSCHED_XPU_MEM_OVERSUB", None)
     return env
 
 
@@ -259,9 +275,9 @@ def worker_cmd(args: argparse.Namespace, role: str, scenario: str) -> list[str]:
 
 
 def launch_worker(args: argparse.Namespace, scenario: str, role: str, priority: int,
-                  result_dir: Path, t0: float, rows: list[dict[str, object]],
+                  result_dir: Path, t0: float, rows: list[dict[str, object]], log_name: str,
                   lock: threading.Lock) -> tuple[ProcSpec, threading.Thread]:
-    log_file = (result_dir / f"{scenario}_{role}.log").open("w", buffering=1)
+    log_file = (result_dir / f"{scenario}_{log_name}.log").open("w", buffering=1)
     proc = subprocess.Popen(
         worker_cmd(args, role, scenario),
         cwd=ROOT,
@@ -320,7 +336,7 @@ def percentile(vals: list[float], pct: float) -> float:
     return vals[lo] * (1.0 - frac) + vals[hi] * frac
 
 
-def summarize_scenario(scenario: str, hp: ProcSpec, background: ProcSpec | None) -> dict[str, object]:
+def summarize_scenario(scenario: str, hp: ProcSpec, backgrounds: list[ProcSpec]) -> dict[str, object]:
     vals = [float(r["latency_ms"]) for r in hp.records]
     return {
         "scenario": scenario,
@@ -333,8 +349,9 @@ def summarize_scenario(scenario: str, hp: ProcSpec, background: ProcSpec | None)
         "latency_min_ms": round(min(vals), 3) if vals else 0.0,
         "latency_max_ms": round(max(vals), 3) if vals else 0.0,
         "foreground_returncode": hp.proc.returncode,
-        "background_pid": background.proc.pid if background else None,
-        "background_returncode": background.proc.returncode if background else None,
+        "background_workers": len(backgrounds),
+        "background_pids": [background.proc.pid for background in backgrounds],
+        "background_returncodes": [background.proc.returncode for background in backgrounds],
     }
 
 
@@ -362,17 +379,22 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
         if scenario.startswith("xsched"):
             xserver_proc = start_xserver(args, scenario_dir)
 
-        background = None
+        backgrounds: list[ProcSpec] = []
         if scenario != "alone":
-            background, thread = launch_worker(args, scenario, "background", 0,
-                                               scenario_dir, t0, rows, lock)
-            specs.append(background)
-            threads.append(thread)
+            if args.background_workers <= 0:
+                raise ValueError("--background-workers must be positive for colocated scenarios")
+            for worker_id in range(args.background_workers):
+                background, thread = launch_worker(args, scenario, "background", 0,
+                                                   scenario_dir, t0, rows,
+                                                   f"background_{worker_id}", lock)
+                specs.append(background)
+                threads.append(thread)
+                print(f"started background worker {worker_id + 1}/{args.background_workers}", flush=True)
             print(f"waiting {args.hp_delay:.1f}s before foreground", flush=True)
             time.sleep(args.hp_delay)
 
         foreground, thread = launch_worker(args, scenario, "foreground", 1,
-                                           scenario_dir, t0, rows, lock)
+                                           scenario_dir, t0, rows, "foreground", lock)
         specs.append(foreground)
         threads.append(thread)
         foreground.proc.wait()
@@ -390,8 +412,8 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
         final_rows = list(rows)
     write_latency_csv(scenario_dir / "latency.csv", final_rows)
     hp = next(spec for spec in specs if spec.role == "foreground")
-    bg = next((spec for spec in specs if spec.role == "background"), None)
-    summary = summarize_scenario(scenario, hp, bg)
+    backgrounds = [spec for spec in specs if spec.role == "background"]
+    summary = summarize_scenario(scenario, hp, backgrounds)
     summary["foreground_batch_size"] = args.batch_size
     (scenario_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary

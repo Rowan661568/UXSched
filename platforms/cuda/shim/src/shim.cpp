@@ -1,4 +1,7 @@
 #include <list>
+#include <cstdlib>
+#include <cstring>
+#include <strings.h>
 
 #include "xsched/xqueue.h"
 #include "xsched/utils/map.h"
@@ -16,6 +19,38 @@ using namespace xsched::preempt;
 
 namespace xsched::cuda
 {
+
+namespace
+{
+
+bool DeviceAllocManagedEnabled()
+{
+    const char *env = std::getenv("XSCHED_CUDA_DEVICE_ALLOC_MANAGED");
+    return env != nullptr && env[0] != '\0' && strcmp(env, "0") != 0 &&
+           strcasecmp(env, "off") != 0 && strcasecmp(env, "false") != 0;
+}
+
+bool ShouldUseManagedAllocation(size_t bytesize)
+{
+    if (!DeviceAllocManagedEnabled()) return false;
+    const char *env = std::getenv("XSCHED_CUDA_DEVICE_ALLOC_MANAGED_MIN_MB");
+    if (env == nullptr || env[0] == '\0') return true;
+    char *end = nullptr;
+    long long mb = std::strtoll(env, &end, 10);
+    if (end == env || *end != '\0' || mb <= 0) return true;
+    return bytesize >= (size_t)mb * 1024 * 1024;
+}
+
+void RegisterSchedUMRegion(CUdeviceptr ptr, size_t bytesize)
+{
+    CUcontext ctx = nullptr;
+    CUdevice dev = CU_DEVICE_INVALID;
+    if (Driver::CtxGetCurrent(&ctx) != CUDA_SUCCESS || ctx == nullptr) return;
+    if (Driver::CtxGetDevice(&dev) != CUDA_SUCCESS) return;
+    CudaMemoryManager::RegisterManagedAllocation(ptr, bytesize, ctx, dev);
+}
+
+} // namespace
 
 static utils::ObjectMap<CUevent, std::shared_ptr<CudaEventRecordCommand>> g_events;
 
@@ -37,17 +72,25 @@ void WaitBlockingXQueues()
     for (auto &cmd : wait_cmds) cmd->Wait();
 }
 
+CUresult XMemAlloc_v2(CUdeviceptr *dptr, size_t bytesize)
+{
+    if (!ShouldUseManagedAllocation(bytesize)) return Driver::MemAlloc_v2(dptr, bytesize);
+
+    // Make ordinary cudaMalloc/cuMemAlloc allocations migratable without
+    // changing the application. CUDA managed memory is device-pointer
+    // compatible, while enabling SchedUM's eviction and prefetch backend.
+    CUresult ret = Driver::MemAllocManaged(dptr, bytesize, CU_MEM_ATTACH_GLOBAL);
+    if (ret == CUDA_SUCCESS && dptr != nullptr && *dptr != 0) {
+        RegisterSchedUMRegion(*dptr, bytesize);
+    }
+    return ret;
+}
+
 CUresult XMemAllocManaged(CUdeviceptr *dptr, size_t bytesize, unsigned int flags)
 {
     CUresult ret = Driver::MemAllocManaged(dptr, bytesize, flags);
     if (ret != CUDA_SUCCESS || dptr == nullptr || *dptr == 0) return ret;
-
-    CUcontext ctx = nullptr;
-    CUdevice dev = CU_DEVICE_INVALID;
-    if (Driver::CtxGetCurrent(&ctx) != CUDA_SUCCESS || ctx == nullptr) return ret;
-    if (Driver::CtxGetDevice(&dev) != CUDA_SUCCESS) return ret;
-
-    CudaMemoryManager::RegisterManagedAllocation(*dptr, bytesize, ctx, dev);
+    RegisterSchedUMRegion(*dptr, bytesize);
     return ret;
 }
 
