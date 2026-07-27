@@ -63,6 +63,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--train-batch-size", type=int, default=16)
     p.add_argument("--background-workers", type=int, default=1,
                    help="Number of concurrent background training processes (non-alone scenarios).")
+    p.add_argument("--foreground-workers", type=int, default=1,
+                   help="Number of concurrent foreground inference processes.")
     p.add_argument("--image-size", type=int, default=224)
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--hp-delay", type=float, default=10.0,
@@ -336,8 +338,9 @@ def percentile(vals: list[float], pct: float) -> float:
     return vals[lo] * (1.0 - frac) + vals[hi] * frac
 
 
-def summarize_scenario(scenario: str, hp: ProcSpec, backgrounds: list[ProcSpec]) -> dict[str, object]:
-    vals = [float(r["latency_ms"]) for r in hp.records]
+def summarize_scenario(scenario: str, foregrounds: list[ProcSpec],
+                       backgrounds: list[ProcSpec]) -> dict[str, object]:
+    vals = [float(r["latency_ms"]) for foreground in foregrounds for r in foreground.records]
     return {
         "scenario": scenario,
         "foreground_samples": len(vals),
@@ -348,7 +351,9 @@ def summarize_scenario(scenario: str, hp: ProcSpec, backgrounds: list[ProcSpec])
         "latency_p99_ms": round(percentile(vals, 99), 3),
         "latency_min_ms": round(min(vals), 3) if vals else 0.0,
         "latency_max_ms": round(max(vals), 3) if vals else 0.0,
-        "foreground_returncode": hp.proc.returncode,
+        "foreground_workers": len(foregrounds),
+        "foreground_pids": [foreground.proc.pid for foreground in foregrounds],
+        "foreground_returncodes": [foreground.proc.returncode for foreground in foregrounds],
         "background_workers": len(backgrounds),
         "background_pids": [background.proc.pid for background in backgrounds],
         "background_returncodes": [background.proc.returncode for background in backgrounds],
@@ -393,11 +398,19 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
             print(f"waiting {args.hp_delay:.1f}s before foreground", flush=True)
             time.sleep(args.hp_delay)
 
-        foreground, thread = launch_worker(args, scenario, "foreground", 1,
-                                           scenario_dir, t0, rows, "foreground", lock)
-        specs.append(foreground)
-        threads.append(thread)
-        foreground.proc.wait()
+        if args.foreground_workers <= 0:
+            raise ValueError("--foreground-workers must be positive")
+        foregrounds: list[ProcSpec] = []
+        for worker_id in range(args.foreground_workers):
+            foreground, thread = launch_worker(args, scenario, "foreground", 1,
+                                               scenario_dir, t0, rows,
+                                               f"foreground_{worker_id}", lock)
+            specs.append(foreground)
+            foregrounds.append(foreground)
+            threads.append(thread)
+            print(f"started foreground worker {worker_id + 1}/{args.foreground_workers}", flush=True)
+        for foreground in foregrounds:
+            foreground.proc.wait()
     finally:
         for spec in specs:
             terminate_proc(spec.proc)
@@ -411,9 +424,9 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
     with lock:
         final_rows = list(rows)
     write_latency_csv(scenario_dir / "latency.csv", final_rows)
-    hp = next(spec for spec in specs if spec.role == "foreground")
+    foregrounds = [spec for spec in specs if spec.role == "foreground"]
     backgrounds = [spec for spec in specs if spec.role == "background"]
-    summary = summarize_scenario(scenario, hp, backgrounds)
+    summary = summarize_scenario(scenario, foregrounds, backgrounds)
     summary["foreground_batch_size"] = args.batch_size
     (scenario_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary

@@ -48,3 +48,37 @@ SchedUM 实际触发了 6 次自然内存压力回收，每次回收约 1.3--4.8
 - SchedUM 回收日志示例：`benchmark_results/schedum_default_alloc_ab_20260727_v5/xsched_schedum/xsched_schedum/xsched_schedum_background_0.log`
 
 核心实现位于 `platforms/cuda/shim/src/shim.cpp` 和 `preempt/src/memory/admission.cpp`。
+
+## 两路前台并发压力实验
+
+脚本新增 `--foreground-workers`，可同时启动多个同优先级的 ResNet50 前台进程，并汇总所有前台进程的每 batch 延迟。为了让两条前台都能在三路后台训练下完成，选择了以下自然压力参数：
+
+| 参数 | 设置 |
+| --- | --- |
+| 前台并发数 | 2 |
+| 前台 batch size | 448 |
+| 后台并发数 | 3 |
+| 后台训练 batch size | 160 |
+| 每条前台测量请求数 | 60 |
+| 总前台样本数 | 120 |
+| warmup | 每条前台 3 batches |
+| 后台启动后前台延迟 | 15 s |
+| XQueue level / threshold / batch commands | 1 / 16 / 8 |
+| 可迁移分配门槛 | 256 MiB（仅低优先级后台） |
+
+显存同样自然达到约 40 GiB / 40 GiB。两组的两条前台均以返回码 0 完成；后台进程均在前台测量结束后由控制器终止。
+
+| 指标 | 仅透明可迁移分配（不启用 SchedUM） | 启用 SchedUM | 变化 |
+| --- | ---: | ---: | ---: |
+| 平均延迟 | 363.207 ms | 388.897 ms | +7.07% |
+| p50 | 356.915 ms | 375.955 ms | +5.33% |
+| p95 | 391.236 ms | 588.411 ms | +50.40% |
+| p99 | 463.172 ms | 705.497 ms | +52.32% |
+| 最大值 | 481.708 ms | 1023.877 ms | +112.55% |
+
+SchedUM 组记录到 9 次自然压力回收，并登记了 182 个低优先级可迁移区域。该并发前台场景下，当前按需恢复策略会与两个前台竞争，导致尾延迟恶化；因此该组结果证明机制被触发，但尚未在多前台负载下带来性能收益。
+
+原始结果：
+
+- 非 SchedUM 对照：`benchmark_results/schedum_foreground2_ab_20260727_v6/xsched_managed/comparison.json`
+- SchedUM 结果：`benchmark_results/schedum_foreground2_ab_20260727_v6/xsched_schedum/comparison.json`
