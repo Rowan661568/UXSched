@@ -31,7 +31,7 @@ struct MemoryRegion
     uintptr_t context = 0;
     int64_t device = 0;
     XQueueHandle owner = 0;
-    bool resident = true;
+    size_t resident_bytes = 0;
     uint64_t last_touch = 0;
 };
 
@@ -92,6 +92,20 @@ size_t LowWatermark(size_t total)
     return total * (size_t)low / 100;
 }
 
+bool HasActiveHigherPriorityQueue(XpuMemoryBackend *backend, uintptr_t context,
+                                  int64_t device, Priority priority)
+{
+    for (const auto &entry : g_queues) {
+        const QueueState &candidate = entry.second;
+        if (candidate.active && candidate.backend == backend &&
+            candidate.context == context && candidate.device == device &&
+            candidate.priority > priority) {
+            return true;
+        }
+    }
+    return false;
+}
+
 size_t MbLimit(const char *name, size_t fallback_mb)
 {
     int64_t mb = EnvInt(name, (int64_t)fallback_mb);
@@ -124,8 +138,8 @@ size_t TrackedResidentBytes(XpuMemoryBackend *backend, uintptr_t context, int64_
     for (const auto &entry : g_regions) {
         const MemoryRegion &region = entry.second;
         if (region.backend == backend && region.context == context &&
-            region.device == device && region.resident) {
-            bytes += region.size;
+            region.device == device) {
+            bytes += region.resident_bytes;
         }
     }
     return bytes;
@@ -138,8 +152,8 @@ size_t QueueResidentBytes(XpuMemoryBackend *backend, uintptr_t context,
     for (const auto &entry : g_regions) {
         const MemoryRegion &region = entry.second;
         if (region.backend == backend && region.context == context &&
-            region.device == device && region.owner == queue && region.resident) {
-            bytes += region.size;
+            region.device == device && region.owner == queue) {
+            bytes += region.resident_bytes;
         }
     }
     return bytes;
@@ -208,7 +222,7 @@ void MemoryAdmissionManager::RegisterRegion(XpuMemoryBackend *backend, uintptr_t
         .context = context,
         .device = device,
         .owner = owner,
-        .resident = true,
+        .resident_bytes = size,
         .last_touch = ++g_clock,
     };
     XINFO("SchedUM[%s]: track region 0x" FMT_64X ", size=%zu, queue=0x" FMT_64X,
@@ -303,7 +317,7 @@ void MemoryAdmissionManager::OnQueueSuspend(XpuMemoryBackend *backend, uintptr_t
     for (auto &entry : g_regions) {
         MemoryRegion &region = entry.second;
         if (region.backend == backend && region.context == context &&
-            region.device == device && region.resident) {
+            region.device == device && region.resident_bytes != 0) {
             victims.push_back(&region);
         }
     }
@@ -324,7 +338,7 @@ void MemoryAdmissionManager::OnQueueSuspend(XpuMemoryBackend *backend, uintptr_t
     size_t evicted = 0;
     for (MemoryRegion *region : victims) {
         if (!backend->EvictToHost(context, device, region->ptr, region->size)) continue;
-        region->resident = false;
+        region->resident_bytes = 0;
         region->last_touch = ++g_clock;
         evicted += region->size;
         if (evicted >= need) break;
@@ -358,14 +372,17 @@ void MemoryAdmissionManager::BeforeQueueResume(XpuMemoryBackend *backend, uintpt
     size_t total = 0;
     if (!backend->QueryMemory(context, device, free, total) || total == 0) return;
 
-    // A low-priority queue may be resumed briefly by the compute scheduler
-    // while a high-priority workload still keeps the device above the high
-    // watermark. Re-prefetching its evicted working set here immediately
-    // recreates the very pressure that Suspend just relieved. Let UVM fault
-    // individual pages on demand instead; high-priority queues retain the
-    // proactive prefetch path below.
-    if (state.priority <= PRIORITY_DEFAULT && total - free > HighWatermark(total)) {
-        return;
+    size_t used = total - free;
+    // Recover low-priority memory only after foreground queues have yielded
+    // and enough headroom remains, or once usage falls below the low
+    // watermark. This keeps recovery traffic out of active foreground work.
+    if (state.priority <= PRIORITY_DEFAULT) {
+        bool foreground_active = HasActiveHigherPriorityQueue(backend, context, device,
+                                                               state.priority);
+        if (used > LowWatermark(total) &&
+            (foreground_active || used > HighWatermark(total))) {
+            return;
+        }
     }
 
     size_t budget = QueueBudget(backend, context, device, queue, total);
@@ -373,7 +390,7 @@ void MemoryAdmissionManager::BeforeQueueResume(XpuMemoryBackend *backend, uintpt
     if (resident >= budget) return;
 
     size_t need = budget - resident;
-    size_t prefetch_limit = MbLimit(kPrefetchLimitMbEnv, 1024);
+    size_t prefetch_limit = MbLimit(kPrefetchLimitMbEnv, 256);
     if (prefetch_limit != 0) need = std::min(need, prefetch_limit);
     if (need == 0) return;
 
@@ -382,7 +399,8 @@ void MemoryAdmissionManager::BeforeQueueResume(XpuMemoryBackend *backend, uintpt
     for (auto &entry : g_regions) {
         MemoryRegion &region = entry.second;
         if (region.backend == backend && region.context == context &&
-            region.device == device && region.owner == queue && !region.resident) {
+            region.device == device && region.owner == queue &&
+            region.resident_bytes < region.size) {
             candidates.push_back(&region);
         }
     }
@@ -395,10 +413,13 @@ void MemoryAdmissionManager::BeforeQueueResume(XpuMemoryBackend *backend, uintpt
 
     size_t prefetched = 0;
     for (MemoryRegion *region : candidates) {
-        if (!backend->PrefetchToDevice(context, device, region->ptr, region->size)) continue;
-        region->resident = true;
+        size_t restore = std::min(region->size - region->resident_bytes, need - prefetched);
+        if (restore == 0) break;
+        uintptr_t ptr = region->ptr + region->resident_bytes;
+        if (!backend->PrefetchToDevice(context, device, ptr, restore)) continue;
+        region->resident_bytes += restore;
         region->last_touch = ++g_clock;
-        prefetched += region->size;
+        prefetched += restore;
         if (prefetched >= need) break;
     }
 

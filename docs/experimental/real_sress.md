@@ -82,3 +82,22 @@ SchedUM 组记录到 9 次自然压力回收，并登记了 182 个低优先级�
 
 - 非 SchedUM 对照：`benchmark_results/schedum_foreground2_ab_20260727_v6/xsched_managed/comparison.json`
 - SchedUM 结果：`benchmark_results/schedum_foreground2_ab_20260727_v6/xsched_schedum/comparison.json`
+
+### 间隙恢复与分段预取策略
+
+为减少多前台场景中的恢复干扰，`MemoryAdmissionManager::BeforeQueueResume` 调整为：低优先级后台只有在没有更高优先级队列处于活动状态且显存不高于高水位，或者显存已经低于低水位时，才允许主动恢复；同时把默认恢复上限由 1 GiB 改为 256 MiB。内存区域以已恢复字节数跟踪，因此一个数 GiB 的区域会在多个允许恢复的间隙中逐段预取，而不是一次性迁回。
+
+在同一双前台压力参数下重新运行（两条前台、batch=448；三条后台、batch=160；120 个前台样本）：
+
+| 指标 | 不启用 SchedUM | 新恢复策略的 SchedUM | 变化 |
+| --- | ---: | ---: | ---: |
+| 平均延迟 | 341.454 ms | 349.953 ms | +2.49% |
+| p50 | 352.381 ms | 355.081 ms | +0.77% |
+| p95 | 361.406 ms | 367.247 ms | +1.62% |
+| p99 | 403.296 ms | 500.412 ms | +24.08% |
+| 最大值 | 439.024 ms | 538.612 ms | +22.68% |
+
+该轮 SchedUM 共回收 9 次，并在允许窗口中完成 3 次、每次 256 MiB 的分段预取。相对旧恢复策略的 p99=705.497 ms，新策略将 p99 降至 500.412 ms；但与不启用 SchedUM 的同轮基线相比，尾延迟仍偏高，后续需要将“前台活动”从队列状态进一步细化到请求级别。
+
+- 同轮非 SchedUM 对照：`benchmark_results/schedum_foreground2_ab_20260727_v7/xsched_managed/comparison.json`
+- 新恢复策略 SchedUM：`benchmark_results/schedum_foreground2_ab_20260727_v7/xsched_schedum/comparison.json`
