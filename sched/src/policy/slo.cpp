@@ -68,6 +68,7 @@ XQueueHandle SLOAdaptivePolicy::PickBestQueue(XDevice device, const Status &stat
     XQueueHandle best_latency = 0;
     Priority best_latency_prio = PRIORITY_MIN;
     double best_latency_slack = std::numeric_limits<double>::infinity();
+    double best_latency_vruntime = std::numeric_limits<double>::infinity();
 
     XQueueHandle best_batch = 0;
     double best_vruntime = std::numeric_limits<double>::infinity();
@@ -89,10 +90,13 @@ XQueueHandle SLOAdaptivePolicy::PickBestQueue(XDevice device, const Status &stat
         }
 
         if (latency_sensitive && (info.priority > best_latency_prio ||
-            (info.priority == best_latency_prio && slack < best_latency_slack))) {
+            (info.priority == best_latency_prio &&
+             (slack < best_latency_slack ||
+              (slack == best_latency_slack && info.vruntime < best_latency_vruntime))))) {
             best_latency = st.handle;
             best_latency_prio = info.priority;
             best_latency_slack = slack;
+            best_latency_vruntime = info.vruntime;
         }
 
         if (!latency_sensitive && info.vruntime < best_vruntime) {

@@ -182,3 +182,78 @@ SchedUM 时显存自然达到 39.49/39.49 GiB，共触发 6 次压力回收，�
   `benchmark_results/schedum_mixed_20260729/r1_t1_m3_r416_t192_b160/off/comparison.json`
 - 启用 SchedUM：
   `benchmark_results/schedum_mixed_20260729/r1_t1_m3_r416_t192_b160/on/comparison.json`
+
+## 混合前台下 SLO 与 HPF 对比
+
+保持上一节的 ResNet50 ×1、Transformer ×1、MobileNetV2 ×3、三个 batch 和
+全部 XQueue 参数不变，只把 `--policy` 在 `HPF` 与 `SLO` 之间切换。为避免把
+显存机制和调度策略混在一起，分别比较关闭和启用 SchedUM 两种状态。
+
+### SLO 同级公平性修正
+
+原始 SLO 在该用例中无法完成：两个前台都通过自动 priority hint 设置为
+priority=1，且没有 deadline；原实现遇到相同 priority 和无限 slack 时总是
+选择遍历到的第一条 latency-sensitive queue，导致 Transformer 完成 60 个请求
+后 ResNet50 仍长期饥饿。
+
+修正只影响完全相同 priority 和 slack 的 tie-break：使用 SLO 已经维护的
+`vruntime` 选择运行时间较少的 queue。紧急 deadline、不同 slack 和不同
+priority 的原有选择顺序不变。修正后两个模型均能完成。
+
+### 不启用 SchedUM
+
+| 统计范围 | 指标 | HPF | SLO | SLO 相对 HPF |
+| --- | --- | ---: | ---: | ---: |
+| 混合总体 | 平均 | 283.853 ms | 264.455 ms | -6.83% |
+| 混合总体 | p50 | 294.015 ms | 294.037 ms | +0.01% |
+| 混合总体 | p95 | 552.796 ms | 348.314 ms | -36.99% |
+| 混合总体 | p99 | 685.023 ms | 533.217 ms | **-22.16%** |
+| 混合总体 | 最大值 | 717.326 ms | 633.409 ms | -11.70% |
+| ResNet50 | p99 | 681.884 ms | 425.031 ms | **-37.67%** |
+| Transformer | p99 | 674.013 ms | 579.090 ms | **-14.08%** |
+
+不启用 SchedUM 时，修正后的 SLO 明显优于 HPF：总体 p99 降低 22.16%，主要
+来自 SLO 在两个同优先级异构前台之间进行时间公平仲裁，避免单个模型形成很长
+的连续等待。
+
+### 启用 SchedUM
+
+| 统计范围 | 指标 | HPF + SchedUM | SLO + SchedUM | SLO 相对 HPF |
+| --- | --- | ---: | ---: | ---: |
+| 混合总体 | 平均 | 219.592 ms | 233.924 ms | +6.53% |
+| 混合总体 | p50 | 205.233 ms | 226.666 ms | +10.44% |
+| 混合总体 | p95 | 323.282 ms | 337.837 ms | +4.50% |
+| 混合总体 | p99 | 324.674 ms | 339.291 ms | **+4.50%** |
+| 混合总体 | 最大值 | 325.589 ms | 339.740 ms | +4.35% |
+| ResNet50 | p99 | 325.052 ms | 339.500 ms | +4.44% |
+| Transformer | p99 | 301.494 ms | 300.384 ms | -0.37% |
+
+启用 SchedUM 后，HPF 的混合总体效果更好，p99 比 SLO 低 4.50%。Transformer
+单独看 SLO p99 略低 0.37%，但不足以抵消 ResNet50 的退化。
+
+压力行为也不同：HPF + SchedUM 触发 6 次回收、没有主动预取；SLO +
+SchedUM 触发 20 次回收和 118 次分段预取。SLO 的短时间片公平轮转制造了更多
+后台可恢复窗口，使内存迁移与两个前台发生更频繁的交互。因此 SLO 单独使用时
+能改善公平性，但当前 SchedUM 恢复策略与 HPF 的连续前台执行方式配合得更好。
+
+四种组合按混合总体 p99 从低到高排列：
+
+1. HPF + SchedUM：324.674 ms；
+2. SLO + SchedUM：339.291 ms；
+3. SLO，不启用 SchedUM：533.217 ms；
+4. HPF，不启用 SchedUM：685.023 ms。
+
+最终结论：如果本系统启用 SchedUM，当前应选择 HPF；如果不启用 SchedUM，
+修正后的 SLO 比 HPF 更能控制该混合场景的尾延迟。
+
+有效 SLO 原始结果：
+
+- SLO、不启用 SchedUM：
+  `benchmark_results/schedum_mixed_policy_20260729/slo_fair/r1_t1_m3_r416_t192_b160/off_v2/comparison.json`
+- SLO + SchedUM：
+  `benchmark_results/schedum_mixed_policy_20260729/slo_fair/r1_t1_m3_r416_t192_b160/on/comparison.json`
+
+SLO 关闭组的第一次公平修正后运行虽然采集了完整样本，但两个前台在退出阶段
+返回 `-11`，因此没有选作正式结果；同参数复跑的上述 `off_v2` 两个前台均返回
+0。这说明 SLO 高频切换路径仍有偶发退出稳定性风险，后续应单独做重复性和退出
+竞态测试。
