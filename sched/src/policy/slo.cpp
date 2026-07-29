@@ -115,14 +115,18 @@ void SLOAdaptivePolicy::Sched(const Status &status)
     auto now = std::chrono::system_clock::now();
     UpdateRuntime(status, now);
 
-    std::map<XDevice, XQueueHandle> chosen;
+    std::map<XDevice, PID> chosen;
     bool has_ready = false;
     for (auto &entry : status.xqueue_status) {
         if (!entry.second->ready) continue;
         has_ready = true;
         XDevice device = entry.second->device;
         if (chosen.find(device) == chosen.end()) {
-            chosen[device] = PickBestQueue(device, status, now);
+            XQueueHandle handle = PickBestQueue(device, status, now);
+            auto best = status.xqueue_status.find(handle);
+            if (best != status.xqueue_status.end()) {
+                chosen[device] = best->second->pid;
+            }
         }
     }
 
@@ -135,7 +139,10 @@ void SLOAdaptivePolicy::Sched(const Status &status)
             continue;
         }
 
-        if (chosen[st.device] == st.handle) {
+        // A PyTorch request may span multiple mutually dependent CUDA queues.
+        // Select a process by its most urgent queue, then let all ready queues
+        // of that process make progress together.
+        if (chosen[st.device] == st.pid) {
             if (!info.running) {
                 Resume(st.handle);
                 info.running = true;

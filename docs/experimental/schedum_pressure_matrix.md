@@ -257,3 +257,94 @@ SLO 关闭组的第一次公平修正后运行虽然采集了完整样本，但�
 返回 `-11`，因此没有选作正式结果；同参数复跑的上述 `off_v2` 两个前台均返回
 0。这说明 SLO 高频切换路径仍有偶发退出稳定性风险，后续应单独做重复性和退出
 竞态测试。
+
+注意：上述混合 SLO 结果使用的是 XQueue 级选择版本。下面的单前台 deadline
+实验发现 PyTorch 内部 XQueue 之间存在依赖，因此当前 SLO 已改为“由最紧急
+XQueue 选择进程，再恢复该进程的全部 ready XQueue”。这会改变混合场景行为，
+所以上述混合 SLO 数据作为历史结果保留，不能代表进程级版本的最终性能。
+
+## 单一前台 SLO：1.25 倍独占延迟
+
+### 独占基准与 deadline
+
+分别在无后台的 `alone` 场景运行 10 个 warmup 和 60 个 measured requests，
+用独占平均每请求延迟乘以 1.25 生成模型专属 deadline：
+
+| 模型 | batch | 独占平均 | 独占 p99 | SLO deadline |
+| --- | ---: | ---: | ---: | ---: |
+| ResNet50 | 512 | 170.509 ms | 170.991 ms | 213.136 ms |
+| Transformer | 256 | 177.934 ms | 179.240 ms | 222.418 ms |
+
+基准新增 `--resnet-exclusive-latency-ms`、
+`--transformer-exclusive-latency-ms` 和默认值为 1.25 的
+`--slo-latency-factor`。当 policy 为 SLO 时，脚本按模型计算 deadline，并
+通过自动 XQueue deadline hint 注入。
+
+第一次直接把 deadline 设置到每条 PyTorch XQueue 后，ResNet50 warmup 无法
+推进。原因是原 SLO 每个设备只恢复一条 queue，而一次 PyTorch 请求内部存在
+多条相互依赖的 queue。因此当前 SLO 在保持进程间 deadline 选择的同时，以
+被选中 queue 的 PID 为执行单元，恢复该进程在设备上的全部 ready queue。
+
+### 与 HPF 对比
+
+压力参数与单前台 HPF 矩阵完全相同：3 个 MobileNetV2 后台、训练 batch=160、
+60 个请求、10 个 warmup、后台预运行 15 s。吞吐量按无请求间隔的顺序执行
+计算：
+
+```text
+requests/s = 1000 / 平均每请求延迟(ms)
+samples/s  = batch × requests/s
+```
+
+#### ResNet50，batch=512
+
+| SchedUM | Policy | p99 | requests/s | images/s |
+| --- | --- | ---: | ---: | ---: |
+| 关闭 | HPF | 691.436 ms | 3.284 | 1681.417 |
+| 关闭 | SLO | 593.312 ms | 4.419 | 2262.483 |
+| 启用 | HPF | **182.775 ms** | **5.497** | **2814.594** |
+| 启用 | SLO | 191.669 ms | 5.245 | 2685.225 |
+
+不启用 SchedUM 时，SLO 相对 HPF 将 p99 降低 14.19%，吞吐提高 34.56%。
+启用 SchedUM 时，SLO 的 p99 反而高 4.87%，吞吐低 4.60%；HPF + SchedUM
+是该模型的最佳组合。
+
+#### Transformer，batch=256，sequence length=128
+
+| SchedUM | Policy | p99 | requests/s | sequences/s |
+| --- | --- | ---: | ---: | ---: |
+| 关闭 | HPF | 772.474 ms | 4.072 | 1042.545 |
+| 关闭 | SLO | 417.328 ms | 4.460 | 1141.710 |
+| 启用 | HPF | 181.333 ms | 5.557 | 1422.649 |
+| 启用 | SLO | **180.343 ms** | **5.565** | **1424.660** |
+
+不启用 SchedUM 时，SLO 相对 HPF 将 p99 降低 45.98%，吞吐提高 9.51%。
+启用 SchedUM 后两种 policy 基本持平：SLO p99 低 0.55%，吞吐高 0.14%。
+
+### Deadline 达标率与内存行为
+
+启用 SchedUM 后，两种 SLO 单前台的 60 个请求都满足各自的 1.25 倍 deadline，
+达标率为 100%。关闭 SchedUM 时，ResNet50 达标率为 85.00%，Transformer 为
+73.33%。
+
+SLO + SchedUM 的迁移频率仍明显高于 HPF：ResNet50 触发 26 次回收和 139 次
+预取，Transformer 触发 8 次回收和 17 次预取；对应 HPF 单前台均为 6 次回收、
+0 次主动预取。这解释了为什么 ResNet50 上 SLO 的 deadline 调度收益被显存
+迁移开销抵消，而 Transformer 最终只表现为与 HPF 持平。
+
+四个 SLO 正式压力组的前台都产生 60 个样本并返回 0。
+
+原始结果：
+
+- ResNet50 独占：
+  `benchmark_results/schedum_slo_single_20260729/exclusive/resnet_b512/comparison.json`
+- Transformer 独占：
+  `benchmark_results/schedum_slo_single_20260729/exclusive/transformer_b256/comparison.json`
+- ResNet50 SLO、不启用 SchedUM：
+  `benchmark_results/schedum_slo_single_20260729/resnet_b512/off_v2/comparison.json`
+- ResNet50 SLO + SchedUM：
+  `benchmark_results/schedum_slo_single_20260729/resnet_b512/on/comparison.json`
+- Transformer SLO、不启用 SchedUM：
+  `benchmark_results/schedum_slo_single_20260729/transformer_b256/off/comparison.json`
+- Transformer SLO + SchedUM：
+  `benchmark_results/schedum_slo_single_20260729/transformer_b256/on/comparison.json`

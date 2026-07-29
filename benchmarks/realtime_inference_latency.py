@@ -75,6 +75,12 @@ def parse_args() -> argparse.Namespace:
                    help="ResNet50 batch size; defaults to --batch-size.")
     p.add_argument("--transformer-batch-size", type=int,
                    help="Transformer batch size; defaults to --batch-size.")
+    p.add_argument("--resnet-exclusive-latency-ms", type=float,
+                   help="Exclusive ResNet50 latency used to derive its SLO deadline.")
+    p.add_argument("--transformer-exclusive-latency-ms", type=float,
+                   help="Exclusive Transformer latency used to derive its SLO deadline.")
+    p.add_argument("--slo-latency-factor", type=float, default=1.25,
+                   help="SLO deadline multiplier applied to exclusive latency.")
     p.add_argument("--sequence-length", type=int, default=128,
                    help="Transformer input sequence length.")
     p.add_argument("--train-batch-size", type=int, default=16)
@@ -125,6 +131,14 @@ def resolved_workloads(args: argparse.Namespace) -> dict[str, dict[str, int]]:
         if args.mobilenet_workers is None
         else args.mobilenet_workers
     )
+    resnet_deadline_us = (
+        round(args.resnet_exclusive_latency_ms * args.slo_latency_factor * 1000)
+        if args.resnet_exclusive_latency_ms is not None else 0
+    )
+    transformer_deadline_us = (
+        round(args.transformer_exclusive_latency_ms * args.slo_latency_factor * 1000)
+        if args.transformer_exclusive_latency_ms is not None else 0
+    )
     return {
         "resnet50": {
             "workers": resnet_workers,
@@ -133,6 +147,7 @@ def resolved_workloads(args: argparse.Namespace) -> dict[str, dict[str, int]]:
                 if args.resnet_batch_size is None
                 else args.resnet_batch_size
             ),
+            "deadline_us": resnet_deadline_us,
         },
         "transformer": {
             "workers": transformer_workers,
@@ -141,10 +156,12 @@ def resolved_workloads(args: argparse.Namespace) -> dict[str, dict[str, int]]:
                 if args.transformer_batch_size is None
                 else args.transformer_batch_size
             ),
+            "deadline_us": transformer_deadline_us,
         },
         "mobilenet_v2": {
             "workers": mobilenet_workers,
             "batch_size": args.train_batch_size,
+            "deadline_us": 0,
         },
     }
 
@@ -162,7 +179,8 @@ def prepend_path(value: str, prefix: Path) -> str:
     return f"{prefix}:{value}" if value else str(prefix)
 
 
-def child_env(args: argparse.Namespace, scenario: str, priority: int) -> dict[str, str]:
+def child_env(args: argparse.Namespace, scenario: str, priority: int,
+              workload: str) -> dict[str, str]:
     env = os.environ.copy()
     if not scenario.startswith("xsched"):
         for key in list(env):
@@ -186,6 +204,11 @@ def child_env(args: argparse.Namespace, scenario: str, priority: int) -> dict[st
     env["XSCHED_AUTO_XQUEUE_LEVEL"] = str(level)
     env["XSCHED_AUTO_XQUEUE_THRESHOLD"] = str(args.threshold)
     env["XSCHED_AUTO_XQUEUE_BATCH_SIZE"] = str(args.batch_commands)
+    deadline_us = resolved_workloads(args)[workload]["deadline_us"]
+    if args.policy.upper() == "SLO" and priority > 0 and deadline_us > 0:
+        env["XSCHED_AUTO_XQUEUE_DEADLINE"] = str(deadline_us)
+    else:
+        env.pop("XSCHED_AUTO_XQUEUE_DEADLINE", None)
     # Keep the latency-critical foreground on PyTorch's ordinary device
     # allocation path.  Convert only preemptible, low-priority PyTorch
     # allocations so SchedUM can reclaim their residency under pressure.
@@ -362,7 +385,7 @@ def launch_worker(args: argparse.Namespace, scenario: str, role: str, priority: 
     proc = subprocess.Popen(
         worker_cmd(args, role, scenario, workload, batch_size),
         cwd=ROOT,
-        env=child_env(args, scenario, priority),
+        env=child_env(args, scenario, priority, workload),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -475,10 +498,23 @@ def summarize_scenario(scenario: str, foregrounds: list[ProcSpec],
             **summarize_latencies(model_vals),
             "workers": len(model_foregrounds),
             "batch_size": workloads[model]["batch_size"],
+            "deadline_us": workloads[model]["deadline_us"],
             "pids": [spec.proc.pid for spec in model_foregrounds],
             "returncodes": [spec.proc.returncode for spec in model_foregrounds],
         }
+        avg_ms = float(per_model[model]["latency_avg_ms"])
+        request_throughput = (
+            len(model_foregrounds) * 1000.0 / avg_ms if avg_ms > 0 else 0.0
+        )
+        per_model[model]["request_throughput_per_s"] = round(request_throughput, 3)
+        per_model[model]["sample_throughput_per_s"] = round(
+            request_throughput * workloads[model]["batch_size"], 3
+        )
     summary["foreground_metrics"] = per_model
+    summary["foreground_request_throughput_per_s"] = round(sum(
+        float(metrics["request_throughput_per_s"])
+        for metrics in per_model.values()
+    ), 3)
     return summary
 
 
@@ -691,6 +727,12 @@ def main() -> int:
         return background_worker(args)
     if args.requests <= 0:
         raise SystemExit("--requests must be positive")
+    if args.slo_latency_factor <= 0:
+        raise SystemExit("--slo-latency-factor must be positive")
+    for name in ("resnet_exclusive_latency_ms", "transformer_exclusive_latency_ms"):
+        value = getattr(args, name)
+        if value is not None and value <= 0:
+            raise SystemExit(f"--{name.replace('_', '-')} must be positive")
     workloads = resolved_workloads(args)
     for workload, config in workloads.items():
         if config["workers"] < 0:
@@ -733,7 +775,9 @@ def main() -> int:
             print(
                 f"  {model}: samples={metrics['samples']} "
                 f"avg={metrics['latency_avg_ms']}ms p50={metrics['latency_p50_ms']}ms "
-                f"p95={metrics['latency_p95_ms']}ms p99={metrics['latency_p99_ms']}ms"
+                f"p95={metrics['latency_p95_ms']}ms p99={metrics['latency_p99_ms']}ms "
+                f"throughput={metrics['request_throughput_per_s']} requests/s "
+                f"({metrics['sample_throughput_per_s']} samples/s)"
             )
     return 0
 
