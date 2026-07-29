@@ -72,6 +72,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--xqueue-level", type=int, default=1)
     p.add_argument("--threshold", type=int, default=16)
     p.add_argument("--batch-commands", type=int, default=8)
+    p.add_argument("--foreground-idle-ms", type=int, default=10,
+                   help="Continuous high-priority idle time before HPF resumes background queues.")
     p.add_argument("--policy", default="HPF")
     p.add_argument("--port", type=int, default=50000)
     p.add_argument("--real-libcuda", default=DEFAULT_REAL_LIBCUDA)
@@ -189,7 +191,8 @@ def stop_existing_xserver() -> None:
             pass
 
 
-def start_xserver(args: argparse.Namespace, result_dir: Path) -> subprocess.Popen[str] | None:
+def start_xserver(args: argparse.Namespace, scenario: str,
+                  result_dir: Path) -> subprocess.Popen[str] | None:
     if args.restart_xserver:
         stop_existing_xserver()
     if check_xserver(args):
@@ -200,6 +203,10 @@ def start_xserver(args: argparse.Namespace, result_dir: Path) -> subprocess.Pope
     log = (result_dir / "xserver.log").open("w", buffering=1)
     env = os.environ.copy()
     env.setdefault("XLOG_LEVEL", "INFO")
+    if scenario == "xsched_schedum" and args.foreground_idle_ms > 0:
+        env["XSCHED_HPF_LOW_PRIORITY_IDLE_MS"] = str(args.foreground_idle_ms)
+    else:
+        env.pop("XSCHED_HPF_LOW_PRIORITY_IDLE_MS", None)
     proc = subprocess.Popen(
         [str(XSERVER), args.policy, str(args.port)],
         cwd=ROOT,
@@ -382,7 +389,7 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
 
     try:
         if scenario.startswith("xsched"):
-            xserver_proc = start_xserver(args, scenario_dir)
+            xserver_proc = start_xserver(args, scenario, scenario_dir)
 
         backgrounds: list[ProcSpec] = []
         if scenario != "alone":

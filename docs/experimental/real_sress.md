@@ -101,3 +101,32 @@ SchedUM 组记录到 9 次自然压力回收，并登记了 182 个低优先级�
 
 - 同轮非 SchedUM 对照：`benchmark_results/schedum_foreground2_ab_20260727_v7/xsched_managed/comparison.json`
 - 新恢复策略 SchedUM：`benchmark_results/schedum_foreground2_ab_20260727_v7/xsched_schedum/comparison.json`
+
+### 10 ms 前台连续空闲保护
+
+仅在各进程本地检查 XQueue 活跃状态无法准确识别其他进程中的前台请求。为此，在全局 HPF 调度器中增加 `XSCHED_HPF_LOW_PRIORITY_IDLE_MS`：只要高优先级队列重新变为 ready，就重新开始计时；只有所有高优先级队列连续无请求达到指定时间，低优先级队列才可以恢复。赛题 SchedUM 场景通过 `--foreground-idle-ms 10` 启用 10 ms 保护，非 SchedUM 基线不启用。
+
+最终稳态实验使用脚本原默认的 10 个 warmup batch，避免将首次回收后的启动收敛计入测量：
+
+| 参数 | 设置 |
+| --- | --- |
+| 前台 | 2 个 ResNet50，batch=448 |
+| 后台 | 3 个 MobileNetV2，batch=160 |
+| 前台测量 | 每进程 60 个请求，共 120 个样本 |
+| 前台 warmup | 每进程 10 batches |
+| 后台预运行 | 15 s |
+| 连续空闲保护 | 10 ms，仅 SchedUM 组 |
+| XQueue level / threshold / batch commands | 1 / 16 / 8 |
+
+| 指标 | 不启用 SchedUM | 启用 SchedUM + 10 ms 保护 | 变化 |
+| --- | ---: | ---: | ---: |
+| 平均延迟 | 369.930 ms | 343.476 ms | -7.15% |
+| p50 | 370.218 ms | 351.111 ms | -5.16% |
+| p95 | 376.238 ms | 353.037 ms | -6.17% |
+| p99 | 377.341 ms | 354.271 ms | -6.11% |
+| 最大值 | 620.942 ms | 354.573 ms | -42.90% |
+
+两组的两个前台进程均以返回码 0 完成。SchedUM 组触发 6 次自然压力回收，并仅在允许窗口发生 3 次分段预取。结果表明连续空闲保护避免了后台在连续前台请求之间的短缝隙中恢复，使双前台场景下的平均和尾延迟均优于同轮基线。代价是当前实验没有统计后台吞吐；前台持续繁忙时，后台会被更长时间挂起。
+
+- 同轮非 SchedUM 对照：`benchmark_results/schedum_foreground2_idle10_warmup10_ab_20260729/xsched_managed/comparison.json`
+- SchedUM + 10 ms 保护：`benchmark_results/schedum_foreground2_idle10_warmup10_ab_20260729/xsched_schedum/comparison.json`
