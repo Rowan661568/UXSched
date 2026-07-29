@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Foreground latency CDF benchmark for RTX4060 XSched experiments.
+"""Foreground latency CDF benchmark for XSched experiments.
 
 This follows the paper-style comparison:
 1. foreground alone;
@@ -7,7 +7,7 @@ This follows the paper-style comparison:
 3. foreground colocated with a background workload under XSched LV1;
 4. foreground colocated with a background workload under XSched LV2.
 
-The foreground task records per-batch ResNet50 latency, so p50/p95/p99 and
+The foreground task records per-batch model latency, so p50/p95/p99 and
 slowdown versus the alone case can be reported directly.
 """
 
@@ -50,7 +50,7 @@ class ProcSpec:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Measure foreground ResNet50 latency CDF with native vs XSched scheduling."
+        description="Measure foreground inference latency CDF with native vs XSched scheduling."
     )
     p.add_argument("--worker", choices=["foreground", "background"], help=argparse.SUPPRESS)
     p.add_argument("--scenario", choices=["alone", "native", "xsched", "xsched_managed", "xsched_schedum", "xsched_lv2", "all"],
@@ -60,6 +60,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--warmup", type=int, default=10,
                    help="Foreground warmup batches before recording latency.")
     p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--foreground-model", choices=["resnet50", "transformer"],
+                   default="resnet50")
+    p.add_argument("--sequence-length", type=int, default=128,
+                   help="Transformer input sequence length.")
     p.add_argument("--train-batch-size", type=int, default=16)
     p.add_argument("--background-workers", type=int, default=1,
                    help="Number of concurrent background training processes (non-alone scenarios).")
@@ -273,6 +277,10 @@ def worker_cmd(args: argparse.Namespace, role: str, scenario: str) -> list[str]:
         str(args.warmup),
         "--batch-size",
         str(args.batch_size),
+        "--foreground-model",
+        args.foreground_model,
+        "--sequence-length",
+        str(args.sequence_length),
         "--train-batch-size",
         str(args.train_batch_size),
         "--image-size",
@@ -434,6 +442,7 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
     foregrounds = [spec for spec in specs if spec.role == "foreground"]
     backgrounds = [spec for spec in specs if spec.role == "background"]
     summary = summarize_scenario(scenario, foregrounds, backgrounds)
+    summary["foreground_model"] = args.foreground_model
     summary["foreground_batch_size"] = args.batch_size
     (scenario_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
@@ -465,14 +474,28 @@ def check_cuda(gpu: int):
 
 def foreground_worker(args: argparse.Namespace) -> int:
     import torch
-    import torchvision
 
     device = check_cuda(args.gpu)
-    torch.backends.cudnn.benchmark = True
     stream = torch.cuda.Stream(device=device)
     torch.cuda.set_stream(stream)
-    model = torchvision.models.resnet50(weights=None).eval().to(device)
-    data = torch.ones(args.batch_size, 3, args.image_size, args.image_size, device=device)
+
+    if args.foreground_model == "resnet50":
+        import torchvision
+
+        torch.backends.cudnn.benchmark = True
+        model = torchvision.models.resnet50(weights=None).eval().to(device)
+        data = torch.ones(args.batch_size, 3, args.image_size, args.image_size, device=device)
+    else:
+        layer = torch.nn.TransformerEncoderLayer(
+            d_model=768,
+            nhead=12,
+            dim_feedforward=3072,
+            batch_first=True,
+            dropout=0.0,
+            activation="gelu",
+        )
+        model = torch.nn.TransformerEncoder(layer, num_layers=6).eval().to(device)
+        data = torch.randn(args.batch_size, args.sequence_length, 768, device=device)
 
     def step() -> None:
         with torch.no_grad(), torch.cuda.stream(stream):
@@ -535,7 +558,7 @@ def main() -> int:
     result_dir = make_result_dir(args.result_dir)
     config = vars(args).copy()
     config["result_dir"] = str(result_dir)
-    config["foreground"] = "ResNet50 inference per-batch latency"
+    config["foreground"] = f"{args.foreground_model} inference per-batch latency"
     config["background"] = "MobileNetV2 continuous batch training"
     (result_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n")
 

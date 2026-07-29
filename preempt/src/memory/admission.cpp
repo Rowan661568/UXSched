@@ -47,6 +47,7 @@ struct QueueState
 
 std::mutex g_mtx;
 std::unordered_map<uintptr_t, MemoryRegion> g_regions;
+std::unordered_map<uintptr_t, size_t> g_context_region_counts;
 std::unordered_map<XQueueHandle, QueueState> g_queues;
 uint64_t g_clock = 0;
 
@@ -145,6 +146,14 @@ size_t TrackedResidentBytes(XpuMemoryBackend *backend, uintptr_t context, int64_
     return bytes;
 }
 
+bool HasContextRegions(XpuMemoryBackend *backend, uintptr_t context, int64_t device)
+{
+    (void)backend;
+    (void)device;
+    auto it = g_context_region_counts.find(context);
+    return it != g_context_region_counts.end() && it->second != 0;
+}
+
 size_t QueueResidentBytes(XpuMemoryBackend *backend, uintptr_t context,
                           int64_t device, XQueueHandle queue)
 {
@@ -215,6 +224,13 @@ void MemoryAdmissionManager::RegisterRegion(XpuMemoryBackend *backend, uintptr_t
     if (!UsableBackend(backend) || ptr == 0 || size == 0 || context == 0) return;
 
     std::lock_guard<std::mutex> lock(g_mtx);
+    auto previous = g_regions.find(ptr);
+    if (previous != g_regions.end()) {
+        auto count = g_context_region_counts.find(previous->second.context);
+        if (count != g_context_region_counts.end() && --count->second == 0) {
+            g_context_region_counts.erase(count);
+        }
+    }
     g_regions[ptr] = MemoryRegion {
         .backend = backend,
         .ptr = ptr,
@@ -225,6 +241,7 @@ void MemoryAdmissionManager::RegisterRegion(XpuMemoryBackend *backend, uintptr_t
         .resident_bytes = size,
         .last_touch = ++g_clock,
     };
+    ++g_context_region_counts[context];
     XINFO("SchedUM[%s]: track region 0x" FMT_64X ", size=%zu, queue=0x" FMT_64X,
           backend->Name(), (uint64_t)ptr, size, owner);
 }
@@ -238,6 +255,10 @@ void MemoryAdmissionManager::UnregisterRegion(XpuMemoryBackend *backend, uintptr
     if (it == g_regions.end() || it->second.backend != backend) return;
     XINFO("SchedUM[%s]: untrack region 0x" FMT_64X ", size=%zu",
           backend->Name(), (uint64_t)ptr, it->second.size);
+    auto count = g_context_region_counts.find(it->second.context);
+    if (count != g_context_region_counts.end() && --count->second == 0) {
+        g_context_region_counts.erase(count);
+    }
     g_regions.erase(it);
 }
 
@@ -294,6 +315,7 @@ void MemoryAdmissionManager::OnQueueSuspend(XpuMemoryBackend *backend, uintptr_t
     state.device = device;
     state.active = false;
 
+    if (!HasContextRegions(backend, context, device)) return;
     AdoptContextRegions(backend, context, device, queue);
 
     size_t free = 0;
@@ -366,6 +388,7 @@ void MemoryAdmissionManager::BeforeQueueResume(XpuMemoryBackend *backend, uintpt
     state.active = true;
     state.last_active = ++g_clock;
 
+    if (!HasContextRegions(backend, context, device)) return;
     AdoptContextRegions(backend, context, device, queue);
 
     size_t free = 0;
