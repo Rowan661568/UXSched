@@ -40,6 +40,7 @@ LAT_RE = re.compile(r"latency_ms:\s*([0-9]+(?:\.[0-9]+)?)")
 @dataclass
 class ProcSpec:
     role: str
+    workload: str
     scenario: str
     priority: int
     proc: subprocess.Popen[str]
@@ -59,9 +60,21 @@ def parse_args() -> argparse.Namespace:
                    help="Number of foreground measured batches.")
     p.add_argument("--warmup", type=int, default=10,
                    help="Foreground warmup batches before recording latency.")
-    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--batch-size", type=int, default=32,
+                   help="Legacy/default foreground batch size.")
     p.add_argument("--foreground-model", choices=["resnet50", "transformer"],
-                   default="resnet50")
+                   default="resnet50",
+                   help="Legacy single-model foreground selection.")
+    p.add_argument("--resnet-workers", type=int,
+                   help="Number of concurrent ResNet50 foreground processes.")
+    p.add_argument("--transformer-workers", type=int,
+                   help="Number of concurrent Transformer foreground processes.")
+    p.add_argument("--mobilenet-workers", type=int,
+                   help="Number of concurrent MobileNetV2 background processes.")
+    p.add_argument("--resnet-batch-size", type=int,
+                   help="ResNet50 batch size; defaults to --batch-size.")
+    p.add_argument("--transformer-batch-size", type=int,
+                   help="Transformer batch size; defaults to --batch-size.")
     p.add_argument("--sequence-length", type=int, default=128,
                    help="Transformer input sequence length.")
     p.add_argument("--train-batch-size", type=int, default=16)
@@ -77,8 +90,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--threshold", type=int, default=16)
     p.add_argument("--batch-commands", type=int, default=8)
     p.add_argument("--foreground-idle-ms", type=int, default=10,
-                   help="Continuous high-priority idle time before HPF resumes background queues.")
-    p.add_argument("--policy", default="HPF")
+                   help="Continuous foreground-idle time before SchedUM permits "
+                        "background resume.")
+    p.add_argument(
+        "--policy",
+        default="HPF",
+        help="XSched policy passed to xserver, e.g. HPF, HHPF, UP, PUP, KEDF, "
+             "LAX, AWF, CHPF, CFS, MLFQ, or SLO.",
+    )
     p.add_argument("--port", type=int, default=50000)
     p.add_argument("--real-libcuda", default=DEFAULT_REAL_LIBCUDA)
     p.add_argument("--result-dir", type=Path)
@@ -86,6 +105,48 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--restart-xserver", action="store_true")
     p.add_argument("--python", default=sys.executable)
     return p.parse_args()
+
+
+def resolved_workloads(args: argparse.Namespace) -> dict[str, dict[str, int]]:
+    explicit_foregrounds = (
+        args.resnet_workers is not None or args.transformer_workers is not None
+    )
+    if explicit_foregrounds:
+        resnet_workers = args.resnet_workers or 0
+        transformer_workers = args.transformer_workers or 0
+    else:
+        resnet_workers = args.foreground_workers if args.foreground_model == "resnet50" else 0
+        transformer_workers = (
+            args.foreground_workers if args.foreground_model == "transformer" else 0
+        )
+
+    mobilenet_workers = (
+        args.background_workers
+        if args.mobilenet_workers is None
+        else args.mobilenet_workers
+    )
+    return {
+        "resnet50": {
+            "workers": resnet_workers,
+            "batch_size": (
+                args.batch_size
+                if args.resnet_batch_size is None
+                else args.resnet_batch_size
+            ),
+        },
+        "transformer": {
+            "workers": transformer_workers,
+            "batch_size": (
+                args.batch_size
+                if args.transformer_batch_size is None
+                else args.transformer_batch_size
+            ),
+        },
+        "mobilenet_v2": {
+            "workers": mobilenet_workers,
+            "batch_size": args.train_batch_size,
+        },
+    }
 
 
 def make_result_dir(user_dir: Path | None) -> Path:
@@ -263,7 +324,9 @@ def terminate_proc(proc: subprocess.Popen[str], timeout: float = 5.0) -> None:
         proc.wait(timeout=timeout)
 
 
-def worker_cmd(args: argparse.Namespace, role: str, scenario: str) -> list[str]:
+def worker_cmd(args: argparse.Namespace, role: str, scenario: str,
+               workload: str, batch_size: int) -> list[str]:
+    foreground_model = workload if role == "foreground" else args.foreground_model
     cmd = [
         args.python,
         str(Path(__file__).resolve()),
@@ -276,9 +339,9 @@ def worker_cmd(args: argparse.Namespace, role: str, scenario: str) -> list[str]:
         "--warmup",
         str(args.warmup),
         "--batch-size",
-        str(args.batch_size),
+        str(batch_size),
         "--foreground-model",
-        args.foreground_model,
+        foreground_model,
         "--sequence-length",
         str(args.sequence_length),
         "--train-batch-size",
@@ -293,10 +356,11 @@ def worker_cmd(args: argparse.Namespace, role: str, scenario: str) -> list[str]:
 
 def launch_worker(args: argparse.Namespace, scenario: str, role: str, priority: int,
                   result_dir: Path, t0: float, rows: list[dict[str, object]], log_name: str,
-                  lock: threading.Lock) -> tuple[ProcSpec, threading.Thread]:
+                  lock: threading.Lock, workload: str,
+                  batch_size: int) -> tuple[ProcSpec, threading.Thread]:
     log_file = (result_dir / f"{scenario}_{log_name}.log").open("w", buffering=1)
     proc = subprocess.Popen(
-        worker_cmd(args, role, scenario),
+        worker_cmd(args, role, scenario, workload, batch_size),
         cwd=ROOT,
         env=child_env(args, scenario, priority),
         stdout=subprocess.PIPE,
@@ -305,11 +369,16 @@ def launch_worker(args: argparse.Namespace, scenario: str, role: str, priority: 
         bufsize=1,
         start_new_session=True,
     )
-    spec = ProcSpec(role=role, scenario=scenario, priority=priority, proc=proc,
+    spec = ProcSpec(role=role, workload=workload, scenario=scenario,
+                    priority=priority, proc=proc,
                     log_file=log_file, start_elapsed_s=round(time.time() - t0, 3))
     thread = threading.Thread(target=stream_worker, args=(spec, t0, rows, lock), daemon=True)
     thread.start()
-    print(f"started {scenario} {role} priority={priority} pid={proc.pid}", flush=True)
+    print(
+        f"started {scenario} {role} workload={workload} batch={batch_size} "
+        f"priority={priority} pid={proc.pid}",
+        flush=True,
+    )
     return spec, thread
 
 
@@ -327,6 +396,7 @@ def stream_worker(spec: ProcSpec, t0: float, rows: list[dict[str, object]],
             "elapsed_s": round(time.time() - t0, 3),
             "scenario": spec.scenario,
             "role": spec.role,
+            "workload": spec.workload,
             "priority": spec.priority,
             "pid": spec.proc.pid,
             "seq": seq,
@@ -337,7 +407,7 @@ def stream_worker(spec: ProcSpec, t0: float, rows: list[dict[str, object]],
             rows.append(row)
         print(
             f"{row['elapsed_s']:>7.3f}s {spec.scenario} {spec.role} "
-            f"latency={row['latency_ms']:.3f} ms",
+            f"{spec.workload} latency={row['latency_ms']:.3f} ms",
             flush=True,
         )
 
@@ -353,33 +423,73 @@ def percentile(vals: list[float], pct: float) -> float:
     return vals[lo] * (1.0 - frac) + vals[hi] * frac
 
 
-def summarize_scenario(scenario: str, foregrounds: list[ProcSpec],
-                       backgrounds: list[ProcSpec]) -> dict[str, object]:
-    vals = [float(r["latency_ms"]) for foreground in foregrounds for r in foreground.records]
+def summarize_latencies(vals: list[float]) -> dict[str, float | int]:
     return {
-        "scenario": scenario,
-        "foreground_samples": len(vals),
-        "foreground_batch_size": None,
+        "samples": len(vals),
         "latency_avg_ms": round(sum(vals) / len(vals), 3) if vals else 0.0,
         "latency_p50_ms": round(percentile(vals, 50), 3),
         "latency_p95_ms": round(percentile(vals, 95), 3),
         "latency_p99_ms": round(percentile(vals, 99), 3),
         "latency_min_ms": round(min(vals), 3) if vals else 0.0,
         "latency_max_ms": round(max(vals), 3) if vals else 0.0,
+    }
+
+
+def summarize_scenario(scenario: str, foregrounds: list[ProcSpec],
+                       backgrounds: list[ProcSpec],
+                       workloads: dict[str, dict[str, int]]) -> dict[str, object]:
+    vals = [float(r["latency_ms"]) for foreground in foregrounds for r in foreground.records]
+    latency = summarize_latencies(vals)
+    summary: dict[str, object] = {
+        "scenario": scenario,
+        "foreground_samples": latency.pop("samples"),
+        "foreground_batch_size": None,
+        **latency,
         "foreground_workers": len(foregrounds),
+        "foreground_workloads": {
+            model: workloads[model]["workers"]
+            for model in ("resnet50", "transformer")
+        },
+        "foreground_batch_sizes": {
+            model: workloads[model]["batch_size"]
+            for model in ("resnet50", "transformer")
+            if workloads[model]["workers"] > 0
+        },
         "foreground_pids": [foreground.proc.pid for foreground in foregrounds],
         "foreground_returncodes": [foreground.proc.returncode for foreground in foregrounds],
         "background_workers": len(backgrounds),
         "background_pids": [background.proc.pid for background in backgrounds],
         "background_returncodes": [background.proc.returncode for background in backgrounds],
     }
+    per_model: dict[str, object] = {}
+    for model in ("resnet50", "transformer"):
+        model_foregrounds = [spec for spec in foregrounds if spec.workload == model]
+        if not model_foregrounds:
+            continue
+        model_vals = [
+            float(record["latency_ms"])
+            for spec in model_foregrounds
+            for record in spec.records
+        ]
+        per_model[model] = {
+            **summarize_latencies(model_vals),
+            "workers": len(model_foregrounds),
+            "batch_size": workloads[model]["batch_size"],
+            "pids": [spec.proc.pid for spec in model_foregrounds],
+            "returncodes": [spec.proc.returncode for spec in model_foregrounds],
+        }
+    summary["foreground_metrics"] = per_model
+    return summary
 
 
 def write_latency_csv(path: Path, rows: list[dict[str, object]]) -> None:
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(
             f,
-            fieldnames=["elapsed_s", "scenario", "role", "priority", "pid", "seq", "latency_ms"],
+            fieldnames=[
+                "elapsed_s", "scenario", "role", "workload", "priority",
+                "pid", "seq", "latency_ms",
+            ],
         )
         writer.writeheader()
         writer.writerows(sorted(rows, key=lambda r: (str(r["scenario"]), int(r["seq"]))))
@@ -394,6 +504,7 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
     specs: list[ProcSpec] = []
     xserver_proc: subprocess.Popen[str] | None = None
     t0 = time.time()
+    workloads = resolved_workloads(args)
 
     try:
         if scenario.startswith("xsched"):
@@ -401,29 +512,50 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
 
         backgrounds: list[ProcSpec] = []
         if scenario != "alone":
-            if args.background_workers <= 0:
-                raise ValueError("--background-workers must be positive for colocated scenarios")
-            for worker_id in range(args.background_workers):
+            background_workers = workloads["mobilenet_v2"]["workers"]
+            if background_workers <= 0:
+                raise ValueError(
+                    "--mobilenet-workers/--background-workers must be positive "
+                    "for colocated scenarios"
+                )
+            for worker_id in range(background_workers):
                 background, thread = launch_worker(args, scenario, "background", 0,
                                                    scenario_dir, t0, rows,
-                                                   f"background_{worker_id}", lock)
+                                                   f"mobilenet_v2_{worker_id}", lock,
+                                                   "mobilenet_v2",
+                                                   workloads["mobilenet_v2"]["batch_size"])
                 specs.append(background)
                 threads.append(thread)
-                print(f"started background worker {worker_id + 1}/{args.background_workers}", flush=True)
+                print(
+                    f"started MobileNetV2 worker {worker_id + 1}/{background_workers}",
+                    flush=True,
+                )
             print(f"waiting {args.hp_delay:.1f}s before foreground", flush=True)
             time.sleep(args.hp_delay)
 
-        if args.foreground_workers <= 0:
-            raise ValueError("--foreground-workers must be positive")
+        foreground_workers = (
+            workloads["resnet50"]["workers"] + workloads["transformer"]["workers"]
+        )
+        if foreground_workers <= 0:
+            raise ValueError(
+                "at least one of --resnet-workers/--transformer-workers must be positive"
+            )
         foregrounds: list[ProcSpec] = []
-        for worker_id in range(args.foreground_workers):
-            foreground, thread = launch_worker(args, scenario, "foreground", 1,
-                                               scenario_dir, t0, rows,
-                                               f"foreground_{worker_id}", lock)
-            specs.append(foreground)
-            foregrounds.append(foreground)
-            threads.append(thread)
-            print(f"started foreground worker {worker_id + 1}/{args.foreground_workers}", flush=True)
+        for model in ("resnet50", "transformer"):
+            model_workers = workloads[model]["workers"]
+            for worker_id in range(model_workers):
+                foreground, thread = launch_worker(
+                    args, scenario, "foreground", 1, scenario_dir, t0, rows,
+                    f"{model}_{worker_id}", lock, model,
+                    workloads[model]["batch_size"],
+                )
+                specs.append(foreground)
+                foregrounds.append(foreground)
+                threads.append(thread)
+                print(
+                    f"started {model} worker {worker_id + 1}/{model_workers}",
+                    flush=True,
+                )
         for foreground in foregrounds:
             foreground.proc.wait()
     finally:
@@ -441,9 +573,16 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
     write_latency_csv(scenario_dir / "latency.csv", final_rows)
     foregrounds = [spec for spec in specs if spec.role == "foreground"]
     backgrounds = [spec for spec in specs if spec.role == "background"]
-    summary = summarize_scenario(scenario, foregrounds, backgrounds)
-    summary["foreground_model"] = args.foreground_model
-    summary["foreground_batch_size"] = args.batch_size
+    summary = summarize_scenario(scenario, foregrounds, backgrounds, workloads)
+    active_models = [
+        model for model in ("resnet50", "transformer")
+        if workloads[model]["workers"] > 0
+    ]
+    summary["foreground_model"] = (
+        active_models[0] if len(active_models) == 1 else "mixed"
+    )
+    if len(active_models) == 1:
+        summary["foreground_batch_size"] = workloads[active_models[0]]["batch_size"]
     (scenario_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
@@ -552,13 +691,22 @@ def main() -> int:
         return background_worker(args)
     if args.requests <= 0:
         raise SystemExit("--requests must be positive")
+    workloads = resolved_workloads(args)
+    for workload, config in workloads.items():
+        if config["workers"] < 0:
+            raise SystemExit(f"{workload} worker count must be non-negative")
+        if config["workers"] > 0 and config["batch_size"] <= 0:
+            raise SystemExit(f"{workload} batch size must be positive")
+    if workloads["resnet50"]["workers"] + workloads["transformer"]["workers"] <= 0:
+        raise SystemExit("at least one foreground worker must be configured")
     if args.scenario in ("xsched", "all") and not OUTPUT_LIB.exists():
         raise SystemExit(f"missing output lib directory: {OUTPUT_LIB}")
 
     result_dir = make_result_dir(args.result_dir)
     config = vars(args).copy()
     config["result_dir"] = str(result_dir)
-    config["foreground"] = f"{args.foreground_model} inference per-batch latency"
+    config["resolved_workloads"] = workloads
+    config["foreground"] = "ResNet50/Transformer inference per-batch latency"
     config["background"] = "MobileNetV2 continuous batch training"
     (result_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n")
 
@@ -581,6 +729,12 @@ def main() -> int:
             f"p95={item['latency_p95_ms']}ms p99={item['latency_p99_ms']}ms "
             f"p99_slowdown={item.get('p99_slowdown_vs_alone')}"
         )
+        for model, metrics in item.get("foreground_metrics", {}).items():
+            print(
+                f"  {model}: samples={metrics['samples']} "
+                f"avg={metrics['latency_avg_ms']}ms p50={metrics['latency_p50_ms']}ms "
+                f"p95={metrics['latency_p95_ms']}ms p99={metrics['latency_p99_ms']}ms"
+            )
     return 0
 
 

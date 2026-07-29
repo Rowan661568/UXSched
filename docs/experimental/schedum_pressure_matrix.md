@@ -110,3 +110,75 @@ allocation。
 前后台进程的日志和 `xserver.log`。核心实现改动位于
 `preempt/src/memory/admission.cpp`，赛题模型与并发入口位于
 `benchmarks/realtime_inference_latency.py`。
+
+## ResNet50 + Transformer 混合前台
+
+### 可配置测试入口
+
+基准现在可以在同一次运行中分别指定三种任务的并发数：
+
+- `--resnet-workers`：ResNet50 前台进程数；
+- `--transformer-workers`：Transformer 前台进程数；
+- `--mobilenet-workers`：MobileNetV2 后台训练进程数；
+- `--resnet-batch-size`、`--transformer-batch-size` 和
+  `--train-batch-size`：三种任务各自的 batch；
+- `--policy`：传给 xserver 的调度策略，例如 `HPF`、`HHPF`、`UP`、`PUP`、
+  `KEDF`、`LAX`、`AWF`、`CHPF`、`CFS`、`MLFQ` 或 `SLO`。
+
+原来的 `--foreground-model`、`--foreground-workers`、`--background-workers`
+和 `--batch-size` 仍可用于单一前台模型，已有命令不需要修改。使用新的任一
+前台并发参数时，未指定的另一种前台并发数按 0 处理。
+
+本轮混合 HPF 压力实验的共同参数为：
+
+```bash
+--resnet-workers 1 \
+--transformer-workers 1 \
+--mobilenet-workers 3 \
+--resnet-batch-size 416 \
+--transformer-batch-size 192 \
+--train-batch-size 160 \
+--sequence-length 128 \
+--requests 60 \
+--warmup 10 \
+--hp-delay 15 \
+--xqueue-level 1 \
+--threshold 16 \
+--batch-commands 8 \
+--foreground-idle-ms 10 \
+--policy HPF
+```
+
+关闭组使用 `--scenario xsched_managed`，启用组使用
+`--scenario xsched_schedum`，除此之外参数相同。两种前台各产生 60 个样本；
+由于 ResNet50 和 Transformer 的单请求计算量不同，分模型指标比混合总体指标
+更适合解释模型自身的改善。
+
+| 统计范围 | 指标 | 关闭 SchedUM | 启用 SchedUM | 变化 |
+| --- | --- | ---: | ---: | ---: |
+| 混合总体 | 平均 | 283.853 ms | 219.592 ms | -22.64% |
+| 混合总体 | p50 | 294.015 ms | 205.233 ms | -30.20% |
+| 混合总体 | p95 | 552.796 ms | 323.282 ms | -41.52% |
+| 混合总体 | p99 | 685.023 ms | 324.674 ms | **-52.60%** |
+| 混合总体 | 最大值 | 717.326 ms | 325.589 ms | -54.61% |
+| ResNet50 | 平均 | 276.324 ms | 185.602 ms | -32.83% |
+| ResNet50 | p50 | 288.959 ms | 143.504 ms | -50.34% |
+| ResNet50 | p95 | 547.925 ms | 324.053 ms | -40.86% |
+| ResNet50 | p99 | 681.884 ms | 325.052 ms | **-52.33%** |
+| ResNet50 | 最大值 | 717.326 ms | 325.589 ms | -54.61% |
+| Transformer | 平均 | 291.382 ms | 253.581 ms | -12.97% |
+| Transformer | p50 | 294.015 ms | 280.801 ms | -4.49% |
+| Transformer | p95 | 554.203 ms | 301.093 ms | -45.67% |
+| Transformer | p99 | 674.013 ms | 301.494 ms | **-55.27%** |
+| Transformer | 最大值 | 690.253 ms | 301.615 ms | -56.30% |
+
+两个前台在两侧均返回 0，三个后台在前台结束后由控制器正常发送 SIGINT。启用
+SchedUM 时显存自然达到 39.49/39.49 GiB，共触发 6 次压力回收，单次回收
+1.71--4.15 GiB；前台持续运行期间没有后台主动预取。结果表明 SchedUM 不仅
+能改善同构前台，在两个模型竞争 GPU 的混合前台场景中也消除了基线中的长尾
+尖峰。
+
+- 关闭 SchedUM：
+  `benchmark_results/schedum_mixed_20260729/r1_t1_m3_r416_t192_b160/off/comparison.json`
+- 启用 SchedUM：
+  `benchmark_results/schedum_mixed_20260729/r1_t1_m3_r416_t192_b160/on/comparison.json`
