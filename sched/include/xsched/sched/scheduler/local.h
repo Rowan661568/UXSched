@@ -11,6 +11,7 @@
 #include "xsched/utils/common.h"
 #include "xsched/sched/policy/policy.h"
 #include "xsched/sched/protocol/status.h"
+#include "xsched/sched/schedum/admission.h"
 #include "xsched/sched/scheduler/scheduler.h"
 
 namespace xsched::sched
@@ -43,6 +44,7 @@ private:
 
     XPolicyType policy_type_;
     std::unique_ptr<Policy> policy_ = nullptr;
+    std::unique_ptr<SchedUMAdmission> schedum_admission_ = nullptr;
     std::unique_ptr<std::thread> thread_ = nullptr;
 
     Status status_;

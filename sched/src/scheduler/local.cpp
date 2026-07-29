@@ -13,6 +13,7 @@ LocalScheduler::LocalScheduler(XPolicyType type): Scheduler(kSchedulerLocal), po
 {
     event_queue_ = std::make_unique<std::list<std::shared_ptr<const Event>>>();
     policy_ = CreatePolicy(type);
+    schedum_admission_ = std::make_unique<SchedUMAdmission>();
     policy_->SetSuspendFunc(std::bind(&LocalScheduler::Suspend, this, std::placeholders::_1));
     policy_->SetResumeFunc(std::bind(&LocalScheduler::Resume, this, std::placeholders::_1));
     policy_->SetAddTimerFunc(std::bind(&LocalScheduler::AddTimer, this, std::placeholders::_1));
@@ -121,6 +122,10 @@ void LocalScheduler::Worker()
 void LocalScheduler::Reschedule()
 {
     policy_->Sched(status_);
+    schedum_admission_->Apply(
+        status_,
+        std::bind(&LocalScheduler::Suspend, this, std::placeholders::_1),
+        std::bind(&LocalScheduler::AddTimer, this, std::placeholders::_1));
     this->ExecuteOperations();
 }
 
@@ -169,6 +174,7 @@ void LocalScheduler::UpdateStatus(std::shared_ptr<const Event> event)
     {
         auto e = std::dynamic_pointer_cast<const HintEvent>(event);
         XASSERT(e != nullptr, "event type not match");
+        schedum_admission_->RecvHint(e->GetHint());
         policy_->RecvHint(e->GetHint());
         break;
     }
@@ -196,8 +202,14 @@ void LocalScheduler::UpdateStatus(std::shared_ptr<const Event> event)
         auto pit = status_.process_status.find(pid);
         if (pit == status_.process_status.end()) break;
 
-        for (auto &handle : pit->second->running_xqueues) status_.xqueue_status.erase(handle);
-        for (auto &handle : pit->second->suspended_xqueues) status_.xqueue_status.erase(handle);
+        for (auto &handle : pit->second->running_xqueues) {
+            schedum_admission_->RemoveQueue(handle);
+            status_.xqueue_status.erase(handle);
+        }
+        for (auto &handle : pit->second->suspended_xqueues) {
+            schedum_admission_->RemoveQueue(handle);
+            status_.xqueue_status.erase(handle);
+        }
         status_.process_status.erase(pit);
         break;
     }
@@ -236,6 +248,7 @@ void LocalScheduler::UpdateStatus(std::shared_ptr<const Event> event)
 
         pit->second->running_xqueues.erase(handle);
         pit->second->suspended_xqueues.erase(handle);
+        schedum_admission_->RemoveQueue(handle);
         status_.xqueue_status.erase(qit);
         break;
     }

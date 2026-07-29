@@ -104,7 +104,7 @@ SchedUM 组记录到 9 次自然压力回收，并登记了 182 个低优先级�
 
 ### 10 ms 前台连续空闲保护
 
-仅在各进程本地检查 XQueue 活跃状态无法准确识别其他进程中的前台请求。为此，在全局 HPF 调度器中增加 `XSCHED_HPF_LOW_PRIORITY_IDLE_MS`：只要高优先级队列重新变为 ready，就重新开始计时；只有所有高优先级队列连续无请求达到指定时间，低优先级队列才可以恢复。赛题 SchedUM 场景通过 `--foreground-idle-ms 10` 启用 10 ms 保护，非 SchedUM 基线不启用。
+这一轮最初将连续空闲判断写在 HPF 中，因此指标同时包含了 policy 改动，不能作为最终的解耦结果。后续实现已将该逻辑移出 HPF，见下一节。
 
 最终稳态实验使用脚本原默认的 10 个 warmup batch，避免将首次回收后的启动收敛计入测量：
 
@@ -130,3 +130,36 @@ SchedUM 组记录到 9 次自然压力回收，并登记了 182 个低优先级�
 
 - 同轮非 SchedUM 对照：`benchmark_results/schedum_foreground2_idle10_warmup10_ab_20260729/xsched_managed/comparison.json`
 - SchedUM + 10 ms 保护：`benchmark_results/schedum_foreground2_idle10_warmup10_ab_20260729/xsched_schedum/comparison.json`
+
+### 与 policy 解耦后的最终结果
+
+连续空闲保护已从 `sched/src/policy/hpf.cpp` 完整移除，并迁移到独立的 `sched/schedum/admission` 层。现在执行顺序为：
+
+1. HPF 或其他 policy 独立产生运行/挂起决定；
+2. SchedUM 准入器通过通用 priority hint 识别前后台；
+3. SchedUM 开启时，在调度操作下发前延迟不满足连续空闲条件的低优先级恢复；
+4. policy 不引用 SchedUM，也不保存 SchedUM 状态。
+
+由于 batch=448 位于两前台分配的 OOM 边缘，解耦版最终采用能稳定完成且仍触发高水位回收的前台 batch=416。其他参数保持不变：
+
+| 参数 | 设置 |
+| --- | --- |
+| policy | HPF，两组完全相同 |
+| 前台 | 2 个 ResNet50，batch=416，priority=1 |
+| 后台 | 3 个 MobileNetV2，batch=160，priority=0 |
+| 前台测量 | 每进程 60 个请求，共 120 个样本 |
+| warmup / 后台预运行 | 10 batches / 15 s |
+| SchedUM 连续空闲保护 | 开启组 10 ms，属于 SchedUM 内部恢复准入 |
+
+| 指标 | 不启用 SchedUM | 启用解耦 SchedUM | 变化 |
+| --- | ---: | ---: | ---: |
+| 平均延迟 | 325.262 ms | 326.307 ms | +0.32% |
+| p50 | 325.371 ms | 328.361 ms | +0.92% |
+| p95 | 339.323 ms | 331.747 ms | -2.23% |
+| p99 | 357.175 ms | 332.913 ms | -6.79% |
+| 最大值 | 379.793 ms | 333.466 ms | -12.20% |
+
+两组的两个前台均正常完成。SchedUM 触发 6 次自然压力回收；连续前台满载期间没有主动预取。结果表明，解耦后的 SchedUM 在平均和 p50 基本持平的情况下改善了 p95、p99 和最大延迟。
+
+- 解耦非 SchedUM 基线：`benchmark_results/schedum_decoupled_idle10_batch416_ab_20260729/xsched_managed/comparison.json`
+- 解耦 SchedUM：`benchmark_results/schedum_decoupled_idle10_batch416_ab_20260729/xsched_schedum/comparison.json`

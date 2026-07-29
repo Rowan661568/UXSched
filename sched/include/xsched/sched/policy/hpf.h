@@ -1,6 +1,5 @@
 #pragma once
 
-#include <map>
 #include <unordered_map>
 
 #include "xsched/types.h"
@@ -22,7 +21,6 @@ public:
 private:
     Priority GetPriority(XQueueHandle handle);
     std::unordered_map<XQueueHandle, Priority> priorities_;
-    std::map<XDevice, TimePoint> high_priority_idle_since_;
 };
 
 } // namespace xsched::sched

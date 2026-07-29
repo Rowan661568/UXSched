@@ -204,9 +204,9 @@ def start_xserver(args: argparse.Namespace, scenario: str,
     env = os.environ.copy()
     env.setdefault("XLOG_LEVEL", "INFO")
     if scenario == "xsched_schedum" and args.foreground_idle_ms > 0:
-        env["XSCHED_HPF_LOW_PRIORITY_IDLE_MS"] = str(args.foreground_idle_ms)
+        env["XSCHED_SCHEDUM_FOREGROUND_IDLE_MS"] = str(args.foreground_idle_ms)
     else:
-        env.pop("XSCHED_HPF_LOW_PRIORITY_IDLE_MS", None)
+        env.pop("XSCHED_SCHEDUM_FOREGROUND_IDLE_MS", None)
     proc = subprocess.Popen(
         [str(XSERVER), args.policy, str(args.port)],
         cwd=ROOT,
