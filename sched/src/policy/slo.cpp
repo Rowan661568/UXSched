@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 
 #include "xsched/utils/log.h"
 #include "xsched/utils/xassert.h"
@@ -113,21 +114,46 @@ XQueueHandle SLOAdaptivePolicy::PickBestQueue(XDevice device, const Status &stat
 void SLOAdaptivePolicy::Sched(const Status &status)
 {
     auto now = std::chrono::system_clock::now();
-    UpdateRuntime(status, now);
 
-    std::map<XDevice, PID> chosen;
-    bool has_ready = false;
+    std::map<XDevice, std::set<PID>> latency_pids;
+    std::map<XDevice, std::set<PID>> batch_pids;
     for (auto &entry : status.xqueue_status) {
         if (!entry.second->ready) continue;
-        has_ready = true;
-        XDevice device = entry.second->device;
-        if (chosen.find(device) == chosen.end()) {
+        auto &info = GetInfo(entry.second->handle);
+        auto &pids = IsLatencySensitive(info) ? latency_pids : batch_pids;
+        pids[entry.second->device].insert(entry.second->pid);
+    }
+
+    std::map<XDevice, std::set<PID>> chosen;
+    bool needs_timer = false;
+    for (const auto &entry : latency_pids) {
+        if (entry.second.size() > 1) {
+            needs_timer = true;
+            break;
+        }
+    }
+    // Runtime accounting and slack search are only useful when at least two
+    // latency-sensitive processes can exchange ownership of a device.
+    if (needs_timer) UpdateRuntime(status, now);
+
+    for (const auto &entry : latency_pids) {
+        XDevice device = entry.first;
+        const auto &pids = entry.second;
+        if (pids.size() == 1) {
+            chosen[device].insert(*pids.begin());
+        } else if (!pids.empty()) {
             XQueueHandle handle = PickBestQueue(device, status, now);
             auto best = status.xqueue_status.find(handle);
             if (best != status.xqueue_status.end()) {
-                chosen[device] = best->second->pid;
+                chosen[device].insert(best->second->pid);
             }
         }
+    }
+    for (const auto &entry : batch_pids) {
+        // When no latency-sensitive process is ready, batch processes can
+        // safely co-run. Rotating them every tick adds preemption and SchedUM
+        // recovery traffic without improving a foreground SLO.
+        if (latency_pids[entry.first].empty()) chosen[entry.first] = entry.second;
     }
 
     for (auto &entry : status.xqueue_status) {
@@ -142,7 +168,7 @@ void SLOAdaptivePolicy::Sched(const Status &status)
         // A PyTorch request may span multiple mutually dependent CUDA queues.
         // Select a process by its most urgent queue, then let all ready queues
         // of that process make progress together.
-        if (chosen[st.device] == st.pid) {
+        if (chosen[st.device].count(st.pid) != 0) {
             if (!info.running) {
                 Resume(st.handle);
                 info.running = true;
@@ -154,7 +180,7 @@ void SLOAdaptivePolicy::Sched(const Status &status)
         }
     }
 
-    if (has_ready) AddTimer(now + tick_);
+    if (needs_timer) AddTimer(now + tick_);
 }
 
 void SLOAdaptivePolicy::RecvHint(std::shared_ptr<const Hint> hint)

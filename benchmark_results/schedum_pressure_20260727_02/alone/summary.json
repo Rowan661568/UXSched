@@ -1,0 +1,15 @@
+{
+  "scenario": "alone",
+  "foreground_samples": 40,
+  "foreground_batch_size": 512,
+  "latency_avg_ms": 169.834,
+  "latency_p50_ms": 169.586,
+  "latency_p95_ms": 172.072,
+  "latency_p99_ms": 172.665,
+  "latency_min_ms": 169.191,
+  "latency_max_ms": 172.725,
+  "foreground_returncode": 0,
+  "background_workers": 0,
+  "background_pids": [],
+  "background_returncodes": []
+}

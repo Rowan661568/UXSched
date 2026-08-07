@@ -1,0 +1,88 @@
+[
+  {
+    "scenario": "xsched_schedum",
+    "foreground_samples": 120,
+    "foreground_batch_size": null,
+    "latency_avg_ms": 308.985,
+    "latency_p50_ms": 304.155,
+    "latency_p95_ms": 328.25,
+    "latency_p99_ms": 421.249,
+    "latency_min_ms": 144.172,
+    "latency_max_ms": 493.784,
+    "foreground_workers": 2,
+    "foreground_workloads": {
+      "resnet50": 1,
+      "transformer": 1
+    },
+    "foreground_batch_sizes": {
+      "resnet50": 416,
+      "transformer": 192
+    },
+    "foreground_pids": [
+      204977,
+      204979
+    ],
+    "foreground_returncodes": [
+      0,
+      0
+    ],
+    "background_workers": 3,
+    "background_pids": [
+      204333,
+      204336,
+      204338
+    ],
+    "background_returncodes": [
+      -2,
+      -2,
+      -2
+    ],
+    "foreground_metrics": {
+      "resnet50": {
+        "samples": 60,
+        "latency_avg_ms": 314.62,
+        "latency_p50_ms": 325.838,
+        "latency_p95_ms": 328.335,
+        "latency_p99_ms": 396.311,
+        "latency_min_ms": 144.172,
+        "latency_max_ms": 493.784,
+        "workers": 1,
+        "batch_size": 416,
+        "deadline_us": 172919,
+        "pids": [
+          204977
+        ],
+        "returncodes": [
+          0
+        ],
+        "request_throughput_per_s": 3.178,
+        "sample_throughput_per_s": 1322.23
+      },
+      "transformer": {
+        "samples": 60,
+        "latency_avg_ms": 303.35,
+        "latency_p50_ms": 300.586,
+        "latency_p95_ms": 304.524,
+        "latency_p99_ms": 363.997,
+        "latency_min_ms": 296.73,
+        "latency_max_ms": 442.987,
+        "workers": 1,
+        "batch_size": 192,
+        "deadline_us": 168234,
+        "pids": [
+          204979
+        ],
+        "returncodes": [
+          0
+        ],
+        "request_throughput_per_s": 3.297,
+        "sample_throughput_per_s": 632.932
+      }
+    },
+    "foreground_request_throughput_per_s": 6.475,
+    "foreground_measurement_window_s": 18.879784,
+    "foreground_wall_request_throughput_per_s": 6.356,
+    "foreground_wall_sample_throughput_per_s": 1932.225,
+    "foreground_model": "mixed"
+  }
+]

@@ -54,6 +54,10 @@ def parse_args() -> argparse.Namespace:
         description="Measure foreground inference latency CDF with native vs XSched scheduling."
     )
     p.add_argument("--worker", choices=["foreground", "background"], help=argparse.SUPPRESS)
+    p.add_argument("--foreground-barrier-dir", type=Path, help=argparse.SUPPRESS)
+    p.add_argument("--foreground-barrier-id", help=argparse.SUPPRESS)
+    p.add_argument("--foreground-barrier-count", type=int, default=0,
+                   help=argparse.SUPPRESS)
     p.add_argument("--scenario", choices=["alone", "native", "xsched", "xsched_managed", "xsched_schedum", "xsched_lv2", "all"],
                    default="all")
     p.add_argument("--requests", type=int, default=200,
@@ -348,7 +352,9 @@ def terminate_proc(proc: subprocess.Popen[str], timeout: float = 5.0) -> None:
 
 
 def worker_cmd(args: argparse.Namespace, role: str, scenario: str,
-               workload: str, batch_size: int) -> list[str]:
+               workload: str, batch_size: int, barrier_dir: Path | None = None,
+               barrier_id: str | None = None,
+               barrier_count: int = 0) -> list[str]:
     foreground_model = workload if role == "foreground" else args.foreground_model
     cmd = [
         args.python,
@@ -374,16 +380,28 @@ def worker_cmd(args: argparse.Namespace, role: str, scenario: str,
         "--gpu",
         str(args.gpu),
     ]
+    if role == "foreground" and barrier_dir is not None and barrier_id is not None:
+        cmd.extend([
+            "--foreground-barrier-dir",
+            str(barrier_dir),
+            "--foreground-barrier-id",
+            barrier_id,
+            "--foreground-barrier-count",
+            str(barrier_count),
+        ])
     return cmd
 
 
 def launch_worker(args: argparse.Namespace, scenario: str, role: str, priority: int,
                   result_dir: Path, t0: float, rows: list[dict[str, object]], log_name: str,
                   lock: threading.Lock, workload: str,
-                  batch_size: int) -> tuple[ProcSpec, threading.Thread]:
+                  batch_size: int, barrier_dir: Path | None = None,
+                  barrier_id: str | None = None,
+                  barrier_count: int = 0) -> tuple[ProcSpec, threading.Thread]:
     log_file = (result_dir / f"{scenario}_{log_name}.log").open("w", buffering=1)
     proc = subprocess.Popen(
-        worker_cmd(args, role, scenario, workload, batch_size),
+        worker_cmd(args, role, scenario, workload, batch_size,
+                   barrier_dir, barrier_id, barrier_count),
         cwd=ROOT,
         env=child_env(args, scenario, priority, workload),
         stdout=subprocess.PIPE,
@@ -515,6 +533,25 @@ def summarize_scenario(scenario: str, foregrounds: list[ProcSpec],
         float(metrics["request_throughput_per_s"])
         for metrics in per_model.values()
     ), 3)
+    records = [record for spec in foregrounds for record in spec.records]
+    if records:
+        window_start = min(
+            float(record["elapsed_s"]) - float(record["latency_ms"]) / 1000.0
+            for record in records
+        )
+        window_end = max(float(record["elapsed_s"]) for record in records)
+        window_s = max(window_end - window_start, 0.0)
+        total_samples = sum(
+            workloads[str(record["workload"])]["batch_size"]
+            for record in records
+        )
+        summary["foreground_measurement_window_s"] = round(window_s, 6)
+        summary["foreground_wall_request_throughput_per_s"] = round(
+            len(records) / window_s if window_s > 0 else 0.0, 3
+        )
+        summary["foreground_wall_sample_throughput_per_s"] = round(
+            total_samples / window_s if window_s > 0 else 0.0, 3
+        )
     return summary
 
 
@@ -528,7 +565,32 @@ def write_latency_csv(path: Path, rows: list[dict[str, object]]) -> None:
             ],
         )
         writer.writeheader()
-        writer.writerows(sorted(rows, key=lambda r: (str(r["scenario"]), int(r["seq"]))))
+        writer.writerows(sorted(rows, key=lambda r: float(r["elapsed_s"])))
+
+
+def wait_foreground_barrier(barrier_dir: Path, foregrounds: list[ProcSpec],
+                            timeout_s: float = 300.0) -> None:
+    deadline = time.time() + timeout_s
+    expected = len(foregrounds)
+    while time.time() < deadline:
+        ready = len(list(barrier_dir.glob("*.ready")))
+        if ready >= expected:
+            (barrier_dir / "release").touch()
+            return
+        failed = [
+            spec for spec in foregrounds
+            if spec.proc.poll() is not None and spec.proc.returncode != 0
+        ]
+        if failed:
+            raise RuntimeError(
+                "foreground exited before measurement barrier: "
+                + ", ".join(str(spec.proc.pid) for spec in failed)
+            )
+        time.sleep(0.01)
+    raise TimeoutError(
+        f"foreground measurement barrier timed out: "
+        f"{len(list(barrier_dir.glob('*.ready')))}/{expected} ready"
+    )
 
 
 def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[str, object]:
@@ -577,6 +639,13 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
                 "at least one of --resnet-workers/--transformer-workers must be positive"
             )
         foregrounds: list[ProcSpec] = []
+        barrier_dir = scenario_dir / "foreground_barrier"
+        barrier_dir.mkdir(exist_ok=True)
+        for marker in barrier_dir.glob("*.ready"):
+            marker.unlink()
+        release = barrier_dir / "release"
+        if release.exists():
+            release.unlink()
         for model in ("resnet50", "transformer"):
             model_workers = workloads[model]["workers"]
             for worker_id in range(model_workers):
@@ -584,6 +653,9 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
                     args, scenario, "foreground", 1, scenario_dir, t0, rows,
                     f"{model}_{worker_id}", lock, model,
                     workloads[model]["batch_size"],
+                    barrier_dir,
+                    f"{model}_{worker_id}",
+                    foreground_workers,
                 )
                 specs.append(foreground)
                 foregrounds.append(foreground)
@@ -592,6 +664,7 @@ def run_one(args: argparse.Namespace, scenario: str, result_dir: Path) -> dict[s
                     f"started {model} worker {worker_id + 1}/{model_workers}",
                     flush=True,
                 )
+        wait_foreground_barrier(barrier_dir, foregrounds)
         for foreground in foregrounds:
             foreground.proc.wait()
     finally:
@@ -679,6 +752,18 @@ def foreground_worker(args: argparse.Namespace) -> int:
     for _ in range(args.warmup):
         step()
         stream.synchronize()
+
+    if args.foreground_barrier_dir is not None:
+        if not args.foreground_barrier_id or args.foreground_barrier_count <= 0:
+            raise RuntimeError("invalid foreground measurement barrier configuration")
+        args.foreground_barrier_dir.mkdir(parents=True, exist_ok=True)
+        (args.foreground_barrier_dir / f"{args.foreground_barrier_id}.ready").touch()
+        release = args.foreground_barrier_dir / "release"
+        deadline = time.time() + 300.0
+        while not release.exists():
+            if time.time() >= deadline:
+                raise TimeoutError("foreground measurement barrier timed out")
+            time.sleep(0.01)
 
     for _ in range(args.requests):
         start = time.perf_counter()

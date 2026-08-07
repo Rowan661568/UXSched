@@ -1,0 +1,73 @@
+[
+  {
+    "scenario": "xsched_schedum",
+    "foreground_samples": 180,
+    "foreground_batch_size": 256,
+    "latency_avg_ms": 318.899,
+    "latency_p50_ms": 317.393,
+    "latency_p95_ms": 331.018,
+    "latency_p99_ms": 331.48,
+    "latency_min_ms": 97.479,
+    "latency_max_ms": 341.247,
+    "foreground_workers": 3,
+    "foreground_workloads": {
+      "resnet50": 3,
+      "transformer": 0
+    },
+    "foreground_batch_sizes": {
+      "resnet50": 256
+    },
+    "foreground_pids": [
+      200761,
+      200763,
+      200765
+    ],
+    "foreground_returncodes": [
+      0,
+      0,
+      0
+    ],
+    "background_workers": 3,
+    "background_pids": [
+      200132,
+      200134,
+      200136
+    ],
+    "background_returncodes": [
+      -2,
+      -2,
+      -2
+    ],
+    "foreground_metrics": {
+      "resnet50": {
+        "samples": 180,
+        "latency_avg_ms": 318.899,
+        "latency_p50_ms": 317.393,
+        "latency_p95_ms": 331.018,
+        "latency_p99_ms": 331.48,
+        "latency_min_ms": 97.479,
+        "latency_max_ms": 341.247,
+        "workers": 3,
+        "batch_size": 256,
+        "deadline_us": 107602,
+        "pids": [
+          200761,
+          200763,
+          200765
+        ],
+        "returncodes": [
+          0,
+          0,
+          0
+        ],
+        "request_throughput_per_s": 9.407,
+        "sample_throughput_per_s": 2408.286
+      }
+    },
+    "foreground_request_throughput_per_s": 9.407,
+    "foreground_measurement_window_s": 19.294601,
+    "foreground_wall_request_throughput_per_s": 9.329,
+    "foreground_wall_sample_throughput_per_s": 2388.233,
+    "foreground_model": "resnet50"
+  }
+]

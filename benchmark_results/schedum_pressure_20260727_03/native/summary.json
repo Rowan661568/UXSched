@@ -1,0 +1,23 @@
+{
+  "scenario": "native",
+  "foreground_samples": 60,
+  "foreground_batch_size": 512,
+  "latency_avg_ms": 567.61,
+  "latency_p50_ms": 567.826,
+  "latency_p95_ms": 570.545,
+  "latency_p99_ms": 570.693,
+  "latency_min_ms": 563.059,
+  "latency_max_ms": 570.711,
+  "foreground_returncode": 0,
+  "background_workers": 3,
+  "background_pids": [
+    49884,
+    49886,
+    49888
+  ],
+  "background_returncodes": [
+    -2,
+    1,
+    -2
+  ]
+}

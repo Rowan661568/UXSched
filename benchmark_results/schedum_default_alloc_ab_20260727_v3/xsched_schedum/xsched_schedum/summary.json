@@ -1,0 +1,23 @@
+{
+  "scenario": "xsched_schedum",
+  "foreground_samples": 60,
+  "foreground_batch_size": 512,
+  "latency_avg_ms": 515.293,
+  "latency_p50_ms": 390.072,
+  "latency_p95_ms": 1349.99,
+  "latency_p99_ms": 1541.181,
+  "latency_min_ms": 235.192,
+  "latency_max_ms": 1554.651,
+  "foreground_returncode": 0,
+  "background_workers": 3,
+  "background_pids": [
+    64943,
+    64945,
+    64947
+  ],
+  "background_returncodes": [
+    -2,
+    -2,
+    -2
+  ]
+}

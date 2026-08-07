@@ -1,0 +1,85 @@
+[
+  {
+    "scenario": "xsched_schedum",
+    "foreground_samples": 120,
+    "foreground_batch_size": null,
+    "latency_avg_ms": 138.663,
+    "latency_p50_ms": 139.287,
+    "latency_p95_ms": 140.031,
+    "latency_p99_ms": 140.133,
+    "latency_min_ms": 136.146,
+    "latency_max_ms": 140.877,
+    "foreground_workers": 2,
+    "foreground_workloads": {
+      "resnet50": 1,
+      "transformer": 1
+    },
+    "foreground_batch_sizes": {
+      "resnet50": 416,
+      "transformer": 192
+    },
+    "foreground_pids": [
+      191612,
+      191614
+    ],
+    "foreground_returncodes": [
+      0,
+      0
+    ],
+    "background_workers": 3,
+    "background_pids": [
+      191005,
+      191007,
+      191009
+    ],
+    "background_returncodes": [
+      -15,
+      -15,
+      -15
+    ],
+    "foreground_metrics": {
+      "resnet50": {
+        "samples": 60,
+        "latency_avg_ms": 139.819,
+        "latency_p50_ms": 139.806,
+        "latency_p95_ms": 140.076,
+        "latency_p99_ms": 140.439,
+        "latency_min_ms": 139.334,
+        "latency_max_ms": 140.877,
+        "workers": 1,
+        "batch_size": 416,
+        "deadline_us": 172919,
+        "pids": [
+          191612
+        ],
+        "returncodes": [
+          0
+        ],
+        "request_throughput_per_s": 7.152,
+        "sample_throughput_per_s": 2975.275
+      },
+      "transformer": {
+        "samples": 60,
+        "latency_avg_ms": 137.506,
+        "latency_p50_ms": 137.443,
+        "latency_p95_ms": 138.522,
+        "latency_p99_ms": 139.005,
+        "latency_min_ms": 136.146,
+        "latency_max_ms": 139.24,
+        "workers": 1,
+        "batch_size": 192,
+        "deadline_us": 168234,
+        "pids": [
+          191614
+        ],
+        "returncodes": [
+          0
+        ],
+        "request_throughput_per_s": 7.272,
+        "sample_throughput_per_s": 1396.303
+      }
+    },
+    "foreground_request_throughput_per_s": 14.424,
+    "foreground_model": "mixed"
+  }
+]

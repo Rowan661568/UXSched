@@ -1,0 +1,33 @@
+[
+  {
+    "scenario": "xsched_schedum",
+    "foreground_samples": 120,
+    "foreground_batch_size": 448,
+    "latency_avg_ms": 351.719,
+    "latency_p50_ms": 347.252,
+    "latency_p95_ms": 348.501,
+    "latency_p99_ms": 528.297,
+    "latency_min_ms": 257.263,
+    "latency_max_ms": 564.457,
+    "foreground_workers": 2,
+    "foreground_pids": [
+      17767,
+      17769
+    ],
+    "foreground_returncodes": [
+      0,
+      0
+    ],
+    "background_workers": 3,
+    "background_pids": [
+      17150,
+      17152,
+      17154
+    ],
+    "background_returncodes": [
+      -2,
+      -2,
+      -2
+    ]
+  }
+]

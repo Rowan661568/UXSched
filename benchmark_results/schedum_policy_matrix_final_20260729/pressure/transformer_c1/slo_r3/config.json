@@ -1,0 +1,53 @@
+{
+  "worker": null,
+  "scenario": "xsched_schedum",
+  "requests": 60,
+  "warmup": 10,
+  "batch_size": 32,
+  "foreground_model": "resnet50",
+  "resnet_workers": 0,
+  "transformer_workers": 1,
+  "mobilenet_workers": 3,
+  "resnet_batch_size": 512,
+  "transformer_batch_size": 256,
+  "resnet_exclusive_latency_ms": 170.509,
+  "transformer_exclusive_latency_ms": 177.934,
+  "slo_latency_factor": 1.25,
+  "sequence_length": 128,
+  "train_batch_size": 160,
+  "background_workers": 1,
+  "foreground_workers": 1,
+  "image_size": 224,
+  "gpu": 0,
+  "hp_delay": 15.0,
+  "xqueue_level": 1,
+  "threshold": 16,
+  "batch_commands": 8,
+  "foreground_idle_ms": 10,
+  "policy": "SLO",
+  "port": 50000,
+  "real_libcuda": "/usr/lib/wsl/lib/libcuda.so.1",
+  "result_dir": "benchmark_results/schedum_policy_matrix_final_20260729/pressure/transformer_c1/slo_r3",
+  "no_start_xserver": false,
+  "restart_xserver": true,
+  "python": "/root/miniconda3/envs/schedum-bench/bin/python",
+  "resolved_workloads": {
+    "resnet50": {
+      "workers": 0,
+      "batch_size": 512,
+      "deadline_us": 213136
+    },
+    "transformer": {
+      "workers": 1,
+      "batch_size": 256,
+      "deadline_us": 222418
+    },
+    "mobilenet_v2": {
+      "workers": 3,
+      "batch_size": 160,
+      "deadline_us": 0
+    }
+  },
+  "foreground": "ResNet50/Transformer inference per-batch latency",
+  "background": "MobileNetV2 continuous batch training"
+}

@@ -1,0 +1,98 @@
+[
+  {
+    "scenario": "alone",
+    "foreground_samples": 60,
+    "foreground_batch_size": 512,
+    "latency_avg_ms": 170.1,
+    "latency_p50_ms": 170.002,
+    "latency_p95_ms": 170.51,
+    "latency_p99_ms": 172.952,
+    "latency_min_ms": 169.499,
+    "latency_max_ms": 173.068,
+    "foreground_returncode": 0,
+    "background_workers": 0,
+    "background_pids": [],
+    "background_returncodes": [],
+    "p50_slowdown_vs_alone": 1.0,
+    "p95_slowdown_vs_alone": 1.0,
+    "p99_slowdown_vs_alone": 1.0
+  },
+  {
+    "scenario": "native",
+    "foreground_samples": 60,
+    "foreground_batch_size": 512,
+    "latency_avg_ms": 567.61,
+    "latency_p50_ms": 567.826,
+    "latency_p95_ms": 570.545,
+    "latency_p99_ms": 570.693,
+    "latency_min_ms": 563.059,
+    "latency_max_ms": 570.711,
+    "foreground_returncode": 0,
+    "background_workers": 3,
+    "background_pids": [
+      49884,
+      49886,
+      49888
+    ],
+    "background_returncodes": [
+      -2,
+      1,
+      -2
+    ],
+    "p50_slowdown_vs_alone": 3.34,
+    "p95_slowdown_vs_alone": 3.346,
+    "p99_slowdown_vs_alone": 3.3
+  },
+  {
+    "scenario": "xsched",
+    "foreground_samples": 60,
+    "foreground_batch_size": 512,
+    "latency_avg_ms": 179.758,
+    "latency_p50_ms": 176.684,
+    "latency_p95_ms": 195.906,
+    "latency_p99_ms": 211.376,
+    "latency_min_ms": 174.907,
+    "latency_max_ms": 214.685,
+    "foreground_returncode": 0,
+    "background_workers": 3,
+    "background_pids": [
+      50510,
+      50512,
+      50514
+    ],
+    "background_returncodes": [
+      -11,
+      -2,
+      -2
+    ],
+    "p50_slowdown_vs_alone": 1.039,
+    "p95_slowdown_vs_alone": 1.149,
+    "p99_slowdown_vs_alone": 1.222
+  },
+  {
+    "scenario": "xsched_lv2",
+    "foreground_samples": 60,
+    "foreground_batch_size": 512,
+    "latency_avg_ms": 178.937,
+    "latency_p50_ms": 175.985,
+    "latency_p95_ms": 191.307,
+    "latency_p99_ms": 212.668,
+    "latency_min_ms": 173.455,
+    "latency_max_ms": 221.795,
+    "foreground_returncode": 0,
+    "background_workers": 3,
+    "background_pids": [
+      51617,
+      51619,
+      51621
+    ],
+    "background_returncodes": [
+      -2,
+      -2,
+      1
+    ],
+    "p50_slowdown_vs_alone": 1.035,
+    "p95_slowdown_vs_alone": 1.122,
+    "p99_slowdown_vs_alone": 1.23
+  }
+]
